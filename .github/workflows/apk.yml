@@ -1,0 +1,76 @@
+# Zapravka kassasi: Android ilovani (APK) GitHub'ning o'zida yig'adi.
+# Har safar fayl yuklanganda yoki "Run workflow" bosilganda ishga tushadi.
+name: APK yig'ish
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Fayllarni olish
+        uses: actions/checkout@v4
+
+      - name: Loyihani tayyorlash
+        run: |
+          set -e
+          if [ -f zapravka-android.zip ]; then
+            rm -rf build-src
+            mkdir build-src
+            unzip -q zapravka-android.zip -d build-src
+            # zip ichida bitta papka bo'lsa, o'shani olamiz
+            if [ ! -f build-src/settings.gradle ]; then
+              inner=$(dirname "$(find build-src -maxdepth 3 -name settings.gradle | head -n 1)")
+              [ -n "$inner" ] && [ "$inner" != "." ] || { echo "zip ichida settings.gradle topilmadi"; exit 1; }
+              echo "PROJ=$inner" >> "$GITHUB_ENV"
+            else
+              echo "PROJ=build-src" >> "$GITHUB_ENV"
+            fi
+          elif [ -f settings.gradle ]; then
+            echo "PROJ=." >> "$GITHUB_ENV"
+          else
+            echo "::notice::zapravka-android.zip hali yuklanmagan. Uni yuklasangiz, yig'ish o'zi boshlanadi."
+            echo "SKIP=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Java 17
+        if: env.SKIP != '1'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Gradle
+        if: env.SKIP != '1'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: APK yig'ish
+        if: env.SKIP != '1'
+        run: |
+          cd "$PROJ"
+          gradle --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/zapravka-kassa.apk"
+
+      - name: APKni saqlash (Actions sahifasida)
+        if: env.SKIP != '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: zapravka-kassa-apk
+          path: zapravka-kassa.apk
+
+      - name: APKni Releases bo'limiga qo'yish
+        if: env.SKIP != '1'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete apk --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
+          gh release create apk zapravka-kassa.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Zapravka kassasi APK" --notes "Oxirgi yig'ilgan ilova. Telefonda zapravka-kassa.apk ni bosib yuklab oling."

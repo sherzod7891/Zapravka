@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Zapravka kassasi</title>
+<style>
+  :root { --ink: #06222e; --ice: #dff1f7; --acc: #ff2e7e; --mut: #4d6b77; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4fafc; color: var(--ink); }
+  header { background: var(--ink); color: var(--ice); padding: 28px 20px 22px; }
+  header h1 { margin: 0 0 4px; font-size: 26px; letter-spacing: -.01em; }
+  header p { margin: 0; color: #a9cfdc; }
+  main { padding: 18px 16px 40px; max-width: 520px; margin: 0 auto; }
+  .card { background: #fff; border: 1px solid #d5e7ee; border-radius: 14px; padding: 16px; margin-bottom: 16px; }
+  h2 { font-size: 18px; margin: 0 0 6px; }
+  p.note { color: var(--mut); font-size: 14px; margin: 6px 0 12px; }
+  label { display: block; font-size: 14px; color: var(--mut); margin-bottom: 6px; }
+  input { width: 100%; font: inherit; font-size: 18px; padding: 12px; border: 1px solid #b9d3dc; border-radius: 10px; color: var(--ink); background: #fff; }
+  button { width: 100%; font: inherit; font-weight: 600; min-height: 50px; border-radius: 12px; border: 0; margin-top: 12px; cursor: pointer; }
+  .pri { background: var(--acc); color: #fff; }
+  .sec { background: var(--ice); color: var(--ink); }
+  .err { background: #fff0f5; border: 1px solid #ffc2d7; color: #9b0a3f; border-radius: 12px; padding: 12px 14px; margin-bottom: 16px; display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Zapravka kassasi</h1>
+  <p>Qanday ishlashini tanlang</p>
+</header>
+<main>
+  <div class="err" id="err">Serverga ulanib bo'lmadi. Server telefoni yoqilganini, unda server ishlab turganini va siz shu Wi-Fi yoki hotspotga ulanganingizni tekshiring.</div>
+
+  <div class="card">
+    <h2>Server telefoniga ulanish</h2>
+    <p class="note">Xodimlar umumiy bazada ishlaydi. Server telefonida Termux'da ko'rsatilgan manzilni yozing. Server shu telefonning o'zida bo'lsa: 127.0.0.1:8080</p>
+    <label for="addr">Server manzili</label>
+    <input id="addr" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="192.168.43.1:8080">
+    <button class="pri" id="go" type="button">Ulanish</button>
+  </div>
+
+  <div class="card">
+    <h2>Faqat shu telefonda</h2>
+    <p class="note">Server kerak emas. Ma'lumot faqat shu telefonda saqlanadi, shuning uchun vaqti-vaqti bilan zaxira oling.</p>
+    <button class="sec" id="local" type="button">Shu telefonda ishlash</button>
+  </div>
+
+  <p class="note">Keyin ulanishni o'zgartirish uchun telefonning "Orqaga" tugmasini bosing va "Ulanishni o'zgartirish" ni tanlang.</p>
+</main>
+<script>
+  var B = window.ZappBridge;
+  var addr = document.getElementById('addr');
+  try {
+    var s = B ? B.server() : '';
+    if (s) addr.value = s.replace(/^https?:\/\//, '').replace(/\/$/, '');
+  } catch (e) {}
+  if (/[?&]e=1/.test(location.search)) document.getElementById('err').style.display = 'block';
+  document.getElementById('go').onclick = function () {
+    var v = addr.value.trim();
+    if (!v) { addr.focus(); return; }
+    if (B) B.useServer(v);
+  };
+  addr.onkeydown = function (e) { if (e.key === 'Enter') document.getElementById('go').click(); };
+  document.getElementById('local').onclick = function () { if (B) B.useLocal(); };
+</script>
+</body>
+</html>
