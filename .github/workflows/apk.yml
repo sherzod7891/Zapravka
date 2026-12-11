@@ -4,6 +4,11 @@ name: APK yig'ish
 
 on:
   push:
+    # server fayllari yoki yo'riqnoma o'zgarsa APK qayta yig'ilmaydi
+    paths-ignore:
+      - 'server/**'
+      - '**.md'
+      - '.github/**'
   workflow_dispatch:
 
 permissions:
