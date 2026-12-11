@@ -114,6 +114,13 @@ nav a.on svg{color:var(--acc)}
 #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(86px + env(safe-area-inset-bottom));background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:15px;z-index:11;max-width:90vw}
 #toast[hidden]{display:none}
 .empty{text-align:center;padding:28px 16px;color:var(--mut)}
+.tks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px}
+.tk .bar{margin:4px 0 6px}
+.tk.low,.lowban{border:2px solid var(--acc)}
+.tk p.neg{margin:8px 0 0;font-size:14px}
+.lowban{margin-bottom:14px}
+.lowban .btn{width:100%}
+.tkset{margin:-2px 0 14px;padding-bottom:12px;border-bottom:1px solid var(--line)}
 @media(max-width:420px){.figs b{font-size:16px}.row3 input{padding:10px 8px}.srow{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 46px}.srow .w2{grid-column:span 2}}
 @media(prefers-reduced-motion:no-preference){button{transition:transform .08s}button:active{transform:scale(.98)}}
 </style>
@@ -328,6 +335,7 @@ function authHtml() {
   const list = users().filter(u => u.status === 'active');
   if (!list.length && !users().length) {
     return '<section class="hero">' + PUMPSVG + '<h1>Tizimni sozlash</h1><p>Avval tizim adminini yarating. U xodimlarni qo\'shadi va ularga rol beradi.</p></section>' +
+      (SERVER && srvNeedCode ? '<div class="card" style="margin-top:14px"><label>Sozlash kodi<input id="sCode" inputmode="numeric" autocomplete="off" maxlength="8"></label><p class="note" style="margin:8px 0 0">Server birinchi marta ishga tushganda ekranda chiqqan 8 xonali kod. U begona odam admin bo\'lib olishidan saqlaydi.</p></div>' : '') +
       '<form id="af" class="card grid2" style="margin-top:14px"><label class="full">Ismingiz<input id="aName" autocomplete="name" required></label>' +
       '<label>PIN kod (4-8 raqam)<input id="aPin" type="password" inputmode="numeric" autocomplete="new-password" required></label>' +
       '<label>PIN kodni takrorlang<input id="aPin2" type="password" inputmode="numeric" autocomplete="new-password" required></label>' +
@@ -361,7 +369,7 @@ function bindAuth() {
     if (!n) return toast('Ismingizni yozing');
     if (!pinOk(p)) return toast('PIN 4 tadan 8 tagacha raqam bo\'lsin');
     if (p !== $('#aPin2').value) return toast('PIN kodlar bir xil emas');
-    if (SERVER) { const base = clone(DEF); delete base.users; srvAuthCall('setup', { name: n, pin: p, settings: base }, 'Admin yaratildi'); return; }
+    if (SERVER) { const base = clone(DEF); delete base.users; srvAuthCall('setup', { name: n, pin: p, settings: base, code: $('#sCode') ? $('#sCode').value.trim() : '' }, 'Admin yaratildi'); return; }
     const salt = randHex(16), u = { id: 'u-' + randHex(6), name: n, role: 'admin', status: 'active', salt, hash: pinHash(p, salt), createdAt: Date.now() };
     users().push(u); touch('settings'); login(u); location.hash = ''; render(); toast('Admin yaratildi');
   };
@@ -387,7 +395,7 @@ function bindAuth() {
   if ($('#iIn')) $('#iIn').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(t => { $('#iTxt').value = t; }); };
   if ($('#iGo')) $('#iGo').onclick = async () => {
     let o; try { o = JSON.parse($('#iTxt').value.trim()); } catch (er) { toast('Avval zaxira faylini tanlang'); return; }
-    try { const r = await api('import', { method: 'POST', body: { backup: o } }); toast(r.shifts + ' ta smena ko\'chdi. Endi eski PIN kodingiz bilan kiring'); await srvPublic(); }
+    try { const r = await api('import', { method: 'POST', body: { backup: o, code: $('#sCode') ? $('#sCode').value.trim() : '' } }); toast(r.shifts + ' ta smena ko\'chdi. Endi eski PIN kodingiz bilan kiring'); await srvPublic(); }
     catch (er) { toast(er.code === 'unavailable' ? srvDownMsg : er.message); }
   };
   if ($('#lf')) $('#lf').onsubmit = async e => {
@@ -509,6 +517,8 @@ function repText(sh) {
   L.push('Farq: ' + diffTxt(c.diff));
   const bal = c.bal.filter(b => Math.round(b.start * 100) || Math.round(b.give * 100) || Math.round(b.back * 100));
   if (bal.length) { L.push('', "QARZ QOLDIG'I, LITR"); bal.forEach(b => L.push(b.k + ': boshida ' + l2(b.start) + (b.give ? ', berildi +' + l2(b.give) : '') + (b.back ? ', qaytdi -' + l2(b.back) : '') + ', qoldi ' + l2(b.end) + ' l')); }
+  const tk = (S.tanks || []).map(t => ({ t, s: tankAt(t, open ? Infinity : (sh.closedAt || Infinity)) })).filter(x => x.s);
+  if (tk.length) { L.push('', "BO'CHKA QOLDIG'I (dastur hisobi)"); tk.forEach(x => L.push(tankLabel(x.t) + ': ' + l2(x.s.q) + ' l' + (x.s.pct != null ? ' (' + fmt(x.s.pct) + '%)' : '') + (x.s.low ? ', KAM QOLDI' : ''))); }
   if (has(sh.note)) L.push('', 'Izoh: ' + sh.note);
   return L.join('\n');
 }
@@ -624,15 +634,19 @@ function srvTake(id, v) {
   map[id] = v; return true;
 }
 async function srvTgLoad() { try { srvTg = { ...srvTg, ...(await api('tg')) }; } catch (e) {} }
+let srvNeedCode = false, srvPubKey = '';
 async function srvPublic() {
   try {
     const j = await api('public');
     srvDown = false;
+    srvNeedCode = !!j.needCode;
     if (!tok) { st.settings.users = j.users || []; saveLocal(); }
     if (!cloudReady) cloudReady = true;
     setSync('Serverga ulangan');
   } catch (e) { srvDown = true; cloudReady = true; setSync('Server bilan aloqa yo\'q', true); }
-  if (!me()) render();
+  /* kirish oynasini faqat nimadir o'zgarganda qayta chizamiz, aks holda yozilayotgan PIN o'chib ketadi */
+  const key = JSON.stringify([srvDown, srvNeedCode, tok ? '' : users().map(u => [u.id, u.name, u.role])]);
+  if (!me() && (key !== srvPubKey || !$('#app').innerHTML)) { srvPubKey = key; render(); }
 }
 function srvLogin(r) {
   tok = r.token; try { localStorage.setItem(TOK, tok); } catch (e) {}
@@ -821,6 +835,10 @@ function render() {
   else if (view === 'buxgalter') { app.innerHTML = buxHtml(); bindBux(); }
   else if (view === 'users') { app.innerHTML = usersHtml(); bindUsers(); }
   else { app.innerHTML = setHtml(); bindSet(); }
+  if (view !== 'kirim' && ['admin', 'manager', 'director'].includes(u.role)) {
+    const lw = lowTanks();
+    if (lw.length) app.insertAdjacentHTML('afterbegin', '<div class="card lowban" role="status"><b>Bo\'chkada yoqilg\'i kam qoldi</b><p class="note">' + lw.map(x => esc(tankLabel(x.t) + ': ' + l2(x.s.q) + ' l, chegara ' + l2(x.s.min) + ' l')).join('<br>') + '</p>' + (views.includes('kirim') ? '<a class="btn sec" href="#kirim" style="margin-top:10px">Kirim bo\'limini ochish</a>' : '') + '</div>');
+  }
 }
 
 /* Yangi smena */
@@ -1183,8 +1201,68 @@ function bindNarx() {
   };
 }
 
+/* Bo'chka qoldig'i: oxirgi o'lchov + undan keyingi kirim - undan keyingi quyilgan hajm */
+const isOlch = k => !!k && k.type === 'olchov';
+const olchovs = () => Object.values(st.kirim).filter(isOlch).sort((a, b) => (b.at || 0) - (a.at || 0));
+const kTime = k => k.at || (k.createdAt && dstr(new Date(k.createdAt)) === k.date ? k.createdAt : new Date((k.date || today()) + 'T12:00').getTime());
+const sTime = s => s.status === 'closed' ? (s.closedAt || new Date((s.date || today()) + 'T23:59').getTime()) : Infinity;
+const tankLabel = t => t.name + (t.fuel ? ' (' + t.fuel + ')' : '');
+const tFuel = t => String(t.fuel || '').trim();
+const nowLocal = () => { const d = new Date(); return dstr(d) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+const mlCache = new WeakMap();
+function fuelMl(s) {
+  let c = mlCache.get(s);
+  if (!c || c.u !== s.updatedAt || s.status !== 'closed') {
+    const f = {}; calc(s).ps.forEach(p => { const k = fkey(p); f[k] = (f[k] || 0) + p.ml; });
+    c = { u: s.updatedAt, f }; mlCache.set(s, c);
+  }
+  return c.f;
+}
+/* (a, b] oralig'ida pultlardan quyilgan hajm (qarzga berilgani ham ichida, chunki bo'chkadan chiqqan) */
+function soldBetween(fuel, a, b) { let l = 0; Object.values(st.shifts).forEach(s => { const t = sTime(s); if (t > a && t <= b) l += fuelMl(s)[fuel] || 0; }); return l; }
+function inBetween(tankId, a, b) { return kirims().reduce((x, k) => { if (k.tank !== tankId) return x; const t = kTime(k); return t > a && t <= b ? x + num(k.l) : x; }, 0); }
+function tankAt(t, T = Infinity) {
+  const m = olchovs().find(o => o.tank === t.id && (o.at || 0) <= T);
+  if (!m) return null;
+  const inL = inBetween(t.id, m.at, T), out = soldBetween(tFuel(t), m.at, T);
+  const q = num(m.l) + inL - out, cap = num(t.cap), min = num(t.min);
+  return { m, inL, out, q, cap, min, low: min > 0 && q <= min, pct: cap > 0 ? q / cap * 100 : null };
+}
+const sharedFuel = t => !!tFuel(t) && (st.settings.tanks || []).filter(x => tFuel(x) === tFuel(t)).length > 1;
+const lowTanks = () => (st.settings.tanks || []).map(t => ({ t, s: tankAt(t) })).filter(x => x.s && x.s.low);
+/* O'lchov paytidagi farq: o'lchangan - dastur kutgan (oldingi o'lchovdan boshlab) */
+function olchFarq(m) {
+  const t = (st.settings.tanks || []).find(x => x.id === m.tank); if (!t) return null;
+  const prev = olchovs().find(o => o.tank === m.tank && (o.at || 0) < (m.at || 0));
+  if (!prev) return null;
+  const sold = soldBetween(tFuel(t), prev.at, m.at), exp = num(prev.l) + inBetween(t.id, prev.at, m.at) - sold;
+  return { exp, sold, d: num(m.l) - exp };
+}
+function farqTxt(d) {
+  const r = Math.round(d * 100) / 100;
+  if (!r) return 'farq yo\'q';
+  return r < 0 ? 'yo\'qotish ' + l2(-r) + ' l' : 'ortiqcha ' + l2(r) + ' l';
+}
+const atTxt = ms => dmy(dstr(new Date(ms))) + ' ' + hm(ms);
+function tankCards() {
+  const tanks = st.settings.tanks || [];
+  if (!tanks.length) return '';
+  return '<h2>Bo\'chkalar qoldig\'i</h2><div class="tks">' + tanks.map(t => {
+    const s = tankAt(t);
+    if (!s) return '<div class="card tk"><div class="ph"><b>?</b><span>' + esc(tankLabel(t)) + '</span></div><p class="note">Hali o\'lchov kiritilmagan. Bo\'chkadagi hozirgi qoldiqni o\'lchab, pastdagi "Qoldiqni o\'lchash" qismiga yozing. Shundan keyin dastur qoldiqni o\'zi hisoblab boradi.</p></div>';
+    const bar = s.pct != null ? '<div class="bar' + (s.low ? ' hot' : '') + '"><div class="tr"><div class="f" style="width:' + Math.max(0, Math.min(100, s.pct)).toFixed(1) + '%"></div></div></div>' : '';
+    return '<div class="card tk' + (s.low || s.q < 0 ? ' low' : '') + '"><div class="ph"><b>' + esc(l2(s.q)) + ' l</b><span>' + esc(tankLabel(t)) + '</span></div>' + bar +
+      (s.low ? '<p class="neg">Kam qoldi, chegara ' + esc(l2(s.min)) + ' l. Yoqilg\'i buyurtma qilish vaqti.</p>' : '') +
+      (s.q < 0 ? '<p class="neg">Qoldiq manfiy chiqdi: kirim yozilmagan yoki o\'lchov xato bo\'lishi mumkin.</p>' : '') +
+      '<div class="grp"><div><span>Oxirgi o\'lchov, ' + esc(atTxt(s.m.at)) + '</span>' + esc(l2(num(s.m.l))) + ' l</div>' +
+      '<div><span>+ undan keyin kelgan</span>' + esc(l2(s.inL)) + ' l</div><div><span>- undan keyin quyilgan</span>' + esc(l2(s.out)) + ' l</div>' +
+      (s.cap ? '<div><span>Bo\'chka hajmi</span>' + esc(l2(s.cap)) + ' l, ' + esc(fmt(s.pct)) + '% to\'la</div>' : '') + '</div>' +
+      (sharedFuel(t) ? '<p class="note">Bu yoqilg\'i bir nechta bo\'chkada. Dastur pult qaysi bo\'chkadan tortganini bilmaydi, shuning uchun bu qoldiq to\'g\'ri chiqmaydi. Bo\'chkalarga turli yoqilg\'i nomini bering.</p>' : '') + '</div>';
+  }).join('') + '</div>';
+}
+
 /* Kirim (menejer): qaysi bo'chkaga qancha yoqilg'i keldi */
-const kirims = () => Object.values(st.kirim).sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || 0) - (a.createdAt || 0));
+const kirims = () => Object.values(st.kirim).filter(k => !isOlch(k)).sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || 0) - (a.createdAt || 0));
 function kirimHtml() {
   const S = st.settings, tanks = S.tanks || [];
   const list = kirims().filter(k => (k.date || '').startsWith(kirMonth));
@@ -1193,18 +1271,30 @@ function kirimHtml() {
   const sold = {}; shifts().filter(s => (s.date || '').startsWith(kirMonth)).forEach(s => calc(s).ps.forEach(p => { const k = fkey(p); sold[k] = (sold[k] || 0) + p.ml; }));
   const fuels = [...new Set([...tanks.map(t => t.fuel), ...Object.keys(sold)])].filter(Boolean);
   const inF = f => tanks.filter(t => t.fuel === f).reduce((a, t) => a + (tot[t.id] || 0), 0);
-  return hero('Yoqilg\'i kirimi', '<p>Qaysi bo\'chkaga qancha yoqilg\'i quyilganini yozing.</p>') +
-    '<form id="kf" class="card grid2" style="margin-top:14px"><label>Sana<input type="date" id="kDate" value="' + today() + '" required></label>' +
-    '<label>Bo\'chka<select id="kTank">' + tanks.map(t => '<option value="' + esc(t.id) + '">' + esc(t.name + (t.fuel ? ' (' + t.fuel + ')' : '')) + '</option>').join('') + '</select></label>' +
+  const tankOpts = tanks.map(t => '<option value="' + esc(t.id) + '">' + esc(tankLabel(t)) + '</option>').join('');
+  const ol = olchovs();
+  return hero('Yoqilg\'i kirimi', '<p>Qaysi bo\'chkaga qancha yoqilg\'i quyilganini yozing. Bo\'chka qoldig\'i shu kirim va pultlarda quyilgan hajmdan o\'zi hisoblanadi.</p>') +
+    tankCards() +
+    '<h2>Kirim</h2><form id="kf" class="card grid2" style="margin-top:14px"><label>Sana<input type="date" id="kDate" value="' + today() + '" required></label>' +
+    '<label>Bo\'chka<select id="kTank">' + tankOpts + '</select></label>' +
     '<label>Hajm, litr<input id="kL" inputmode="decimal" required></label><label>Izoh (kimdan, yuk xati)<input id="kNote"></label>' +
     '<button class="pri full" style="grid-column:1/-1">Kirimni qo\'shish</button></form>' +
+    '<h2>Qoldiqni o\'lchash</h2><form id="of" class="card grid2"><label>Bo\'chka<select id="oTank">' + tankOpts + '</select></label>' +
+    '<label>O\'lchangan qoldiq, litr<input id="oL" inputmode="decimal" required></label><label>Qachon o\'lchandi<input type="datetime-local" id="oAt" value="' + nowLocal() + '" required></label><label>Izoh (kim o\'lchadi, metrshtok)<input id="oNote"></label>' +
+    '<button class="pri full" style="grid-column:1/-1">O\'lchovni saqlash</button>' +
+    '<p class="note" style="grid-column:1/-1;margin:0">Smena yopilgach, yangi smenada quyish boshlanmasdan o\'lchang. O\'lchovdan oldin yopilgan smenalar o\'lchovgacha, qolganlari undan keyin deb hisoblanadi. Dastur kutgan qoldiq bilan farq pastda chiqadi.</p></form>' +
     '<div class="mh"><h2>' + esc(monthName(kirMonth)) + '</h2><input type="month" id="km" value="' + esc(kirMonth) + '" style="width:auto"></div>' +
     '<div class="card"><table><thead><tr><th>Yoqilg\'i</th><th class="n">Keldi, l</th><th class="n">Quyildi, l</th></tr></thead><tbody>' +
       (fuels.map(f => '<tr><td>' + esc(f) + '</td><td class="n">' + esc(l2(inF(f))) + '</td><td class="n">' + esc(l2(sold[f] || 0)) + '</td></tr>').join('') || '<tr><td colspan="3">Ma\'lumot yo\'q</td></tr>') +
     '</tbody></table><p class="note">"Quyildi" pultlar schetchigi bo\'yicha, qarzga berilgani ham ichida.</p></div>' +
     '<h2>Kirimlar</h2>' + (list.length ? '<div class="list">' + list.map(k => '<div class="rowbtn"><span class="l"><b>' + esc(tname(k.tank)) + '</b><small>' + esc(dmy(k.date) + (k.note ? ' · ' + k.note : '') + (k.by ? ' · ' + k.by : '')) + '</small></span><span class="r"><b>' + esc(l2(num(k.l))) + ' l</b><button class="x" data-dk="' + esc(k.id) + '" aria-label="Kirimni o\'chirish">×</button></span></div>').join('') + '</div>' : '<div class="card empty">Bu oyda kirim yozilmagan.</div>') +
-    '<h2>Bo\'chkalar</h2><div class="card"><div id="tl">' + tanks.map((t, i) => '<div class="exp"><input data-t="' + i + '.name" value="' + esc(t.name) + '" aria-label="Bo\'chka nomi"><input data-t="' + i + '.fuel" value="' + esc(t.fuel) + '" placeholder="Yoqilg\'i" aria-label="Yoqilg\'i"><button class="x" type="button" data-dt="' + i + '" aria-label="Bo\'chkani olib tashlash">×</button></div>').join('') + '</div>' +
-    '<button class="sec" id="addT" type="button" style="width:100%">Bo\'chka qo\'shish</button><p class="note">Yoqilg\'i nomini pultlardagidek yozing (Dizel, AI-95, AI-92, Propan), shunda quyilgan hajm bilan solishtiriladi.</p></div>';
+    '<h2>O\'lchovlar</h2>' + (ol.length ? '<div class="list">' + ol.slice(0, 60).map(o => { const f = olchFarq(o);
+      return '<div class="rowbtn"><span class="l"><b>' + esc(tname(o.tank)) + '</b><small>' + esc(atTxt(o.at) + (o.note ? ' · ' + o.note : '') + (o.by ? ' · ' + o.by : '')) + '</small><small>' +
+        esc(f ? 'Dastur bo\'yicha ' + l2(f.exp) + ' l bo\'lishi kerak edi' + (f.sold > 0 && Math.round(f.d * 100) ? ', quyilganning ' + fmt(Math.abs(f.d) / f.sold * 100, 2) + '%' : '') : 'Boshlang\'ich o\'lchov') + '</small></span>' +
+        '<span class="r"><b>' + esc(l2(num(o.l))) + ' l</b>' + (f ? '<small class="' + (Math.round(f.d * 100) < 0 ? 'neg' : '') + '">' + esc(farqTxt(f.d)) + '</small>' : '') + '<button class="x" data-dk="' + esc(o.id) + '" aria-label="O\'lchovni o\'chirish">×</button></span></div>'; }).join('') + '</div>' : '<div class="card empty">Hali o\'lchov yozilmagan.</div>') +
+    '<h2>Bo\'chkalar</h2><div class="card"><div id="tl">' + tanks.map((t, i) => '<div class="exp"><input data-t="' + i + '.name" value="' + esc(t.name) + '" aria-label="Bo\'chka nomi"><input data-t="' + i + '.fuel" value="' + esc(t.fuel) + '" placeholder="Yoqilg\'i" aria-label="Yoqilg\'i"><button class="x" type="button" data-dt="' + i + '" aria-label="Bo\'chkani olib tashlash">×</button></div>' +
+      '<div class="row2 tkset"><label>Bo\'chka hajmi, litr<input data-t="' + i + '.cap" value="' + esc(t.cap) + '" inputmode="decimal"></label><label>Kam qolganda ogohlantirish, litr<input data-t="' + i + '.min" value="' + esc(t.min) + '" inputmode="decimal"></label></div>').join('') + '</div>' +
+    '<button class="sec" id="addT" type="button" style="width:100%">Bo\'chka qo\'shish</button><p class="note">Yoqilg\'i nomini pultlardagidek yozing (Dizel, AI-95, AI-92, Propan), shunda quyilgan hajm bilan solishtiriladi. Hajm va ogohlantirish chegarasini o\'zingiz yozasiz: qoldiq chegaraga tushsa, dastur ogohlantiradi.</p></div>';
 }
 function bindKirim() {
   const S = st.settings, app = $('#app');
@@ -1215,12 +1305,24 @@ function bindKirim() {
     const k = { id: 'k-' + Date.now().toString(36) + '-' + randHex(3), date: $('#kDate').value || today(), tank: $('#kTank').value, l, note: $('#kNote').value.trim(), by: (me() || {}).name || '', createdAt: Date.now() };
     st.kirim[k.id] = k; kirMonth = k.date.slice(0, 7); touch(k.id); render(); toast('Kirim qo\'shildi');
   };
+  $('#of').onsubmit = e => {
+    e.preventDefault();
+    const l = $('#oL').value.trim();
+    if (!has(l) || num(l) < 0 || !/\d/.test(l)) { toast('O\'lchangan qoldiqni yozing'); return; }
+    if (!$('#oTank').value) { toast('Avval bo\'chka qo\'shing'); return; }
+    let at = new Date($('#oAt').value).getTime(); if (!isFinite(at)) at = Date.now();
+    if (at > Date.now() + 5 * 60e3) { toast('Vaqt kelajakda bo\'lishi mumkin emas'); return; }
+    const o = { id: 'k-o' + Date.now().toString(36) + '-' + randHex(3), type: 'olchov', date: dstr(new Date(at)), at, tank: $('#oTank').value, l, note: $('#oNote').value.trim(), by: (me() || {}).name || '', createdAt: Date.now() };
+    st.kirim[o.id] = o; touch(o.id); render();
+    const f = olchFarq(o);
+    toast(f ? 'O\'lchov saqlandi: ' + farqTxt(f.d) : 'O\'lchov saqlandi');
+  };
   $('#km').onchange = e => { if (e.target.value) { kirMonth = e.target.value; render(); } };
   app.onclick = async e => {
     const dk = e.target.dataset.dk, dt = e.target.dataset.dt;
     if (dk) {
       const k = st.kirim[dk]; if (!k) return;
-      if (!await ask('Kirimni o\'chirasizmi?', '<p style="margin:0">' + esc(dmy(k.date) + ', ' + l2(num(k.l)) + ' l') + '</p>', 'O\'chirish', true)) return;
+      if (!await ask(isOlch(k) ? 'O\'lchovni o\'chirasizmi?' : 'Kirimni o\'chirasizmi?', '<p style="margin:0">' + esc(dmy(k.date) + ', ' + l2(num(k.l)) + ' l') + '</p>', 'O\'chirish', true)) return;
       delete st.kirim[dk]; if (!st.deleted.includes(dk)) st.deleted.push(dk); touch(dk); render();
     } else if (dt != null) {
       S.tanks.splice(+dt, 1); touch('settings'); render();
