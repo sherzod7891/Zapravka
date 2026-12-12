@@ -60,6 +60,9 @@ jobs:
       - name: APK yig'ish
         if: env.SKIP != '1'
         run: |
+          # Har safar bir xil kalit bilan imzolash: telefon yangi APKni eski ilova ustidan o'rnatadi
+          mkdir -p ~/.android
+          cp imzo/debug.keystore ~/.android/debug.keystore
           cd "$PROJ"
           gradle --no-daemon assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/zapravka-kassa.apk"
