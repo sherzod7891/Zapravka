@@ -120,6 +120,10 @@ nav a.on svg{color:var(--acc)}
 .tk p.neg{margin:8px 0 0;font-size:14px}
 .lowban{margin-bottom:14px}
 .lowban .btn{width:100%}
+.tkstrip{margin-bottom:14px}
+.tkstrip .tkr{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-top:1px solid var(--line)}
+.tkstrip .tkr:first-of-type{border-top:0}
+.tkstrip .tkr.low b{color:var(--acc)}
 .tkset{margin:-2px 0 14px;padding-bottom:12px;border-bottom:1px solid var(--line)}
 @media(max-width:420px){.figs b{font-size:16px}.row3 input{padding:10px 8px}.srow{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 46px}.srow .w2{grid-column:span 2}}
 @media(prefers-reduced-motion:no-preference){button{transition:transform .08s}button:active{transform:scale(.98)}}
@@ -835,7 +839,8 @@ function render() {
   else if (view === 'buxgalter') { app.innerHTML = buxHtml(); bindBux(); }
   else if (view === 'users') { app.innerHTML = usersHtml(); bindUsers(); }
   else { app.innerHTML = setHtml(); bindSet(); }
-  if (view !== 'kirim' && ['admin', 'manager', 'director'].includes(u.role)) {
+  if (view === 'ochish' || view === 'yopish') { const ts = tankStrip(); if (ts) app.insertAdjacentHTML('afterbegin', ts); }
+  else if (view !== 'kirim') {
     const lw = lowTanks();
     if (lw.length) app.insertAdjacentHTML('afterbegin', '<div class="card lowban" role="status"><b>Bo\'chkada yoqilg\'i kam qoldi</b><p class="note">' + lw.map(x => esc(tankLabel(x.t) + ': ' + l2(x.s.q) + ' l, chegara ' + l2(x.s.min) + ' l')).join('<br>') + '</p>' + (views.includes('kirim') ? '<a class="btn sec" href="#kirim" style="margin-top:10px">Kirim bo\'limini ochish</a>' : '') + '</div>');
   }
@@ -1244,6 +1249,14 @@ function farqTxt(d) {
   return r < 0 ? 'yo\'qotish ' + l2(-r) + ' l' : 'ortiqcha ' + l2(r) + ' l';
 }
 const atTxt = ms => dmy(dstr(new Date(ms))) + ' ' + hm(ms);
+function tankStrip() {
+  const rows = (st.settings.tanks || []).map(t => ({ t, s: tankAt(t) })).filter(x => x.s);
+  if (!rows.length) return '';
+  const anyLow = rows.some(x => x.s.low || x.s.q < 0);
+  return '<div class="card tkstrip' + (anyLow ? ' lowban' : '') + '" role="status"><b>' + (anyLow ? 'Bo\'chkada yoqilg\'i kam qoldi' : 'Bo\'chka qoldig\'i') + '</b>' +
+    rows.map(x => '<div class="tkr' + (x.s.low || x.s.q < 0 ? ' low' : '') + '"><span>' + esc(tankLabel(x.t)) + '</span><b>' + esc(l2(x.s.q)) + ' l' + (x.s.pct != null ? ', ' + esc(fmt(x.s.pct)) + '%' : '') + (x.s.low ? ', kam qoldi' : '') + '</b></div>').join('') +
+    (anyLow && isRole('operator') ? '<p class="note" style="margin:8px 0 0">Rahbarga xabar bering.</p>' : '') + '</div>';
+}
 function tankCards() {
   const tanks = st.settings.tanks || [];
   if (!tanks.length) return '';
