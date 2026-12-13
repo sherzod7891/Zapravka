@@ -2,6 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Wi-Fi tarmog'idagi serverni o'zi topish uchun (hotspot bergan telefon manzili) -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+
+    <!-- shu telefondagi "Telefon server" ilovasini topib, kerak bo'lsa yoqish uchun -->
+    <queries>
+        <package android:name="uz.zapravka.server" />
+    </queries>
 
     <application
         android:allowBackup="false"

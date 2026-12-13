@@ -233,20 +233,78 @@ public final class Core {
         try { return Json.parse(readFile(f)); } catch (Exception e) { return null; }
     }
 
+    /**
+     * Baza fayllari buzilmasligi uchun: yangi nusxa avval .tmp ga yoziladi va diskka to'liq tushiriladi,
+     * oldingi to'g'ri nusxa .bak bo'lib qoladi, keyin fayl bir zumda almashtiriladi.
+     */
     static void writeFile(File f, String text) {
         File tmp = new File(f.getPath() + ".tmp");
         try (FileOutputStream o = new FileOutputStream(tmp)) {
             o.write(text.getBytes(StandardCharsets.UTF_8));
             o.getFD().sync();
         } catch (IOException e) { throw new IllegalStateException("Faylga yozib bo'lmadi: " + f + " (" + e.getMessage() + ")"); }
+        if (f.exists()) {
+            File bak = new File(f.getPath() + ".bak");
+            try (FileInputStream in = new FileInputStream(f); FileOutputStream o = new FileOutputStream(bak)) {
+                byte[] b = new byte[65536];
+                int k;
+                while ((k = in.read(b)) > 0) o.write(b, 0, k);
+                o.getFD().sync();
+            } catch (IOException e) { /* zaxira nusxa olinmadi, asosiy yozuv davom etadi */ }
+        }
         if (!tmp.renameTo(f)) {
             f.delete();
             if (!tmp.renameTo(f)) throw new IllegalStateException("Faylga yozib bo'lmadi: " + f);
         }
+        File bak = new File(f.getPath() + ".bak");
+        if (!bak.exists()) {
+            // birinchi yozuvda ham zaxira nusxa bo'lsin
+            try (FileOutputStream o = new FileOutputStream(bak)) { o.write(text.getBytes(StandardCharsets.UTF_8)); o.getFD().sync(); }
+            catch (IOException e) { /* */ }
+        }
+    }
+
+    interface Check { boolean ok(Map<String, Object> m); }
+
+    /** Faylni o'qiydi; buzilgan bo'lsa .bak, .tmp va berilgan zaxiralardan tiklaydi, buzilgan faylni alohida saqlab qo'yadi. */
+    Map<String, Object> readSafe(File f, Check valid, List<File> extra) {
+        boolean exists = f.exists();
+        Map<String, Object> main = exists ? M(readJson(f)) : null;
+        if (main != null && valid.ok(main)) return main;
+        List<File> alts = new ArrayList<>();
+        alts.add(new File(f.getPath() + ".bak"));
+        alts.add(new File(f.getPath() + ".tmp"));
+        if (extra != null) alts.addAll(extra);
+        for (File alt : alts) {
+            if (!alt.exists()) continue;
+            Map<String, Object> o = M(readJson(alt));
+            if (o == null || !valid.ok(o)) continue;
+            if (exists) {
+                f.renameTo(new File(f.getPath() + ".buzilgan-" + now()));
+                err.line("DIQQAT: " + f.getName() + " buzilgan edi, " + alt.getName() + " nusxasidan tiklandi.");
+            }
+            try { writeFile(f, Json.str(o)); } catch (Exception e) { /* keyingi yozuvda tiklanadi */ }
+            return o;
+        }
+        if (exists) {
+            f.renameTo(new File(f.getPath() + ".buzilgan-" + now()));
+            err.line("DIQQAT: " + f.getName() + " buzilgan va tiklab bo'lmadi.");
+        }
+        return null;
+    }
+
+    List<File> lastDailyBackups() {
+        List<String> n = new ArrayList<>();
+        String[] names = bkDir.list();
+        if (names != null) for (String x : names) if (x.matches("^db-\\d{4}-\\d\\d-\\d\\d\\.json$")) n.add(x);
+        Collections.sort(n, Collections.reverseOrder());
+        List<File> out = new ArrayList<>();
+        for (int i = 0; i < n.size() && i < 7; i++) out.add(new File(bkDir, n.get(i)));
+        return out;
     }
 
     private void load() {
-        Map<String, Object> d = M(readJson(dbFile));
+        Map<String, Object> d = readSafe(dbFile, m -> M(m.get("docs")) != null, lastDailyBackups());
         if (d != null && M(d.get("docs")) != null) {
             seq = N(d.get("seq"));
             for (Map.Entry<String, Object> e : M(d.get("docs")).entrySet()) {
@@ -261,12 +319,12 @@ public final class Core {
             maps(d.get("servers"), servers);
             maps(d.get("invites"), invites);
         }
-        Map<String, Object> s = M(readJson(sesFile));
+        Map<String, Object> s = readSafe(sesFile, m -> true, null);
         if (s != null) for (Map.Entry<String, Object> e : s.entrySet()) {
             Map<String, Object> v = M(e.getValue());
             if (v != null) sessions.put(e.getKey(), new Sess(S(v.get("uid")), N(v.get("until")), Boolean.TRUE.equals(v.get("off"))));
         }
-        Map<String, Object> t = M(readJson(tgFile));
+        Map<String, Object> t = readSafe(tgFile, m -> true, null);
         tgc.put("token", "");
         tgc.put("chat", "");
         tgc.put("chatName", "");
@@ -277,7 +335,7 @@ public final class Core {
             tgc.put("updatedAt", N(t.get("updatedAt")));
             tgQueue = L(t.get("queue"));
         }
-        Map<String, Object> p = M(readJson(peerFile));
+        Map<String, Object> p = readSafe(peerFile, m -> m.get("id") instanceof String && m.get("secret") instanceof String, null);
         if (p != null && match(SRV_ID, p.get("id")) && S(p.get("secret")).length() == 64) {
             peer.id = S(p.get("id"));
             peer.secret = S(p.get("secret"));
@@ -1284,6 +1342,9 @@ public final class Core {
 
     public synchronized boolean isConfigured() { return !peer.cluster.isEmpty(); }
 
+    /** Bitta tizimdagi serverlarning umumiy belgisi (kalitning o'zi emas): kassa ilovasi o'z tizimining serverini shu bilan taniydi. */
+    public synchronized String group() { return peer.cluster.isEmpty() ? "" : sha("group:" + peer.cluster).substring(0, 16); }
+
     public synchronized boolean isJoined() { return peer.joined; }
 
     public synchronized String serverId() { return peer.id; }
@@ -1549,7 +1610,7 @@ public final class Core {
         }
         if (m.equals("GET") && p.equals("health")) {
             synchronized (this) {
-                r.json(200, Json.map("ok", joinWait().isEmpty(), "version", VERSION, "app", appOk(), "docs", docs.size(), "id", peer.id, "server", peer.name, "blocked", peer.blocked, "ready", joinWait().isEmpty()));
+                r.json(200, Json.map("ok", joinWait().isEmpty(), "version", VERSION, "app", appOk(), "docs", docs.size(), "id", peer.id, "server", peer.name, "blocked", peer.blocked, "ready", joinWait().isEmpty(), "group", group()));
             }
             return;
         }

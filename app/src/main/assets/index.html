@@ -664,19 +664,40 @@ function srvTake(id, v) {
 }
 async function srvTgLoad() { try { srvTg = { ...srvTg, ...(await api('tg')) }; } catch (e) {} }
 let srvNeedCode = false, srvPubKey = '', srvJoin = '';
+/* server shu telefonning o'zida bo'lsa ("Telefon server" ilovasi): javob bermasa, ilovani ochib serverni yoqtiramiz */
+const srvLocal = /^(127\.|localhost$)/.test(location.hostname);
+let srvDownWhy = '', srvKickAt = 0, srvKicks = 0, srvNoApp = false;
+function srvLocalKick(e, manual) {
+  if (!srvLocal || !(window.ZappBridge && ZappBridge.startLocalServer)) return false;
+  if (!manual && (e && 'data' in e || document.hidden || srvKicks >= 3 || Date.now() - srvKickAt < 60000)) return false;
+  srvKickAt = Date.now();
+  let r = 'no'; try { r = ZappBridge.startLocalServer(); } catch (er) {}
+  if (r === 'missing') { srvNoApp = true; return false; }
+  if (r !== 'ok') return false;
+  srvKicks++; srvNoApp = false;
+  setSync('Shu telefondagi server yoqilmoqda…');
+  setTimeout(() => tok ? srvSync(false) : srvPublic(), 6000);
+  return true;
+}
+function srvUp() { srvDown = false; srvDownWhy = ''; srvKicks = 0; }
 async function srvPublic() {
   try {
     const j = await api('public');
-    srvDown = false;
+    srvUp();
     srvNeedCode = !!j.needCode;
     srvJoin = j.joining || '';
     srvFails = 0; srvKeepList(j.servers);
     if (!tok) { st.settings.users = j.users || []; saveLocal(); }
     if (!cloudReady) cloudReady = true;
     setSync('Serverga ulangan');
-  } catch (e) { srvDown = true; cloudReady = true; setSync('Server bilan aloqa yo\'q', true); if (++srvFails >= 3) srvFailover(); }
+  } catch (e) {
+    srvDown = true; cloudReady = true;
+    srvDownWhy = 'data' in e ? e.message : '';
+    setSync('Server bilan aloqa yo\'q', true);
+    if (!srvLocalKick(e) && ++srvFails >= 3) srvFailover();
+  }
   /* kirish oynasini faqat nimadir o'zgarganda qayta chizamiz, aks holda yozilayotgan PIN o'chib ketadi */
-  const key = JSON.stringify([srvDown, srvNeedCode, srvJoin, tok ? '' : users().map(u => [u.id, u.name, u.role])]);
+  const key = JSON.stringify([srvDown, srvDownWhy, srvNoApp, srvNeedCode, srvJoin, tok ? '' : users().map(u => [u.id, u.name, u.role])]);
   if (!me() && (key !== srvPubKey || !$('#app').innerHTML)) { srvPubKey = key; render(); }
 }
 function srvLogin(r) {
@@ -704,7 +725,7 @@ async function srvSync(full) {
   srvBusy = true;
   try {
     const j = await api('changes?since=' + (full ? 0 : srvSeq));
-    srvDown = false;
+    srvUp();
     let ch = false;
     for (const d of j.docs) {
       if (st.deleted.includes(d.id)) continue;
@@ -734,7 +755,7 @@ async function srvSync(full) {
     if (!st.pending.length) setSync('Serverga ulangan');
   } catch (e) {
     if (e.code === 'auth') srvAuthLost();
-    else { srvDown = true; srvRetry = true; setSync('Server bilan aloqa yo\'q. Yozganlaringiz telefonda turibdi', true); if (++srvFails >= 3) srvFailover(); }
+    else { srvDown = true; srvRetry = true; setSync('Server bilan aloqa yo\'q. Yozganlaringiz telefonda turibdi', true); if (!srvLocalKick(e) && ++srvFails >= 3) srvFailover(); }
   } finally {
     srvBusy = false;
     if (srvWantFull) { srvWantFull = false; srvSync(true); }
@@ -757,7 +778,8 @@ async function srvFailover() {
   srvFoAt = Date.now();
   let urls = []; try { urls = JSON.parse(localStorage.getItem(SRVS) || '[]'); } catch (e) {}
   urls = urls.filter(u => u !== location.origin);
-  if (!urls.length) return;
+  /* ilova ichida bo'lsa, ro'yxat bo'sh bo'lsa ham ilova Wi-Fi tarmog'idan shu tizimning serverini o'zi qidiradi */
+  if (!urls.length && !(window.ZappBridge && window.ZappBridge.failover)) return;
   /* kirish kaliti va hali serverga yetmagan yozuvlar yangi serverga olib o'tiladi */
   const stash = JSON.stringify({ v: 1, tok, me: meId, docs: st.pending.filter(id => !st.deleted.includes(id)).map(id => ({ id, data: getObj(id) })).filter(d => d.data), deleted: st.deleted });
   if (window.ZappBridge && window.ZappBridge.failover) {
@@ -895,7 +917,21 @@ function render() {
   if (!u) {
     renderTop(null);
     if (!users().length && !cloudReady) { app.innerHTML = '<p class="empty">Ma\'lumotlar yuklanmoqda…</p>'; return; }
-    if (SERVER && srvDown) { app.innerHTML = hero('Server bilan aloqa yo\'q', '<p>' + esc(srvDownMsg) + '</p>') + '<div class="act"><button class="pri" id="srvRetry" type="button">Qayta urinish</button></div>'; $('#srvRetry').onclick = () => { setSync('Serverga ulanmoqda…'); srvPublic(); }; return; }
+    if (SERVER && srvDown) {
+      const canSwitch = !!(window.ZappBridge && ZappBridge.changeConnection);
+      const canKick = srvLocal && !!(window.ZappBridge && ZappBridge.startLocalServer);
+      const msg = srvDownWhy ? 'Server javob berdi, lekin ishlay olmadi: ' + srvDownWhy
+        : srvLocal && srvNoApp ? 'Bu telefonda "Telefon server" ilovasi topilmadi. Uni o\'rnating yoki "Ulanishni o\'zgartirish" orqali boshqa server manzilini yozing.'
+        : srvLocal ? 'Shu telefondagi server javob bermayapti. "Telefon serverni yoqish" ni bosing: ilova ochilib, serverni yoqadi va o\'zi shu yerga qaytaradi. Ilovada xato yozilgan bo\'lsa, o\'shani o\'qing.'
+        : srvDownMsg;
+      app.innerHTML = hero('Server bilan aloqa yo\'q', '<p>' + esc(msg) + '</p>') + '<div class="act"><button class="pri" id="srvRetry" type="button">Qayta urinish</button>'
+        + (canKick && !srvNoApp ? '<button class="sec" id="srvKick" type="button">Telefon serverni yoqish</button>' : '')
+        + (canSwitch ? '<button class="sec" id="srvChange" type="button">Ulanishni o\'zgartirish</button>' : '') + '</div>';
+      $('#srvRetry').onclick = () => { setSync('Serverga ulanmoqda…'); srvPublic(); };
+      if ($('#srvKick')) $('#srvKick').onclick = () => { if (!srvLocalKick(null, true)) { srvPubKey = ''; srvPublic(); } };
+      if (canSwitch) $('#srvChange').onclick = () => ZappBridge.changeConnection();
+      return;
+    }
     if (SERVER && srvJoin && !users().length) { app.innerHTML = hero('Server ruxsat kutmoqda', '<p>' + esc(srvJoin) + '</p><p>Ruxsat berilgach, ma\'lumotlar o\'zi keladi va shu yerda kirish oynasi chiqadi.</p>'); return; }
     app.innerHTML = authHtml(); bindAuth(); return;
   }

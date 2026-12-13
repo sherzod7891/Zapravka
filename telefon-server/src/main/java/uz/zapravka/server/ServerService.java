@@ -8,6 +8,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
@@ -47,6 +49,7 @@ public class ServerService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        Holder.init(this);
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel ch = new NotificationChannel(CHANNEL, "Server holati", NotificationManager.IMPORTANCE_LOW);
             ch.setShowBadge(false);
@@ -57,8 +60,16 @@ public class ServerService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         Notification n = note("Server ishga tushmoqda...");
-        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTE_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        else startForeground(NOTE_ID, n);
+        try {
+            if (Build.VERSION.SDK_INT >= 34) startForeground(NOTE_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            else startForeground(NOTE_ID, n);
+        } catch (Exception e) {
+            // Android fonda xizmat ochishga ruxsat bermadi (masalan, telefon o'zi qayta ishga tushirganda)
+            error = "Android serverni fonda yoqishga ruxsat bermadi. \"Telefon server\" ilovasini oching, server o'zi yoqiladi.";
+            Holder.log(error + " (" + e.getClass().getSimpleName() + ")");
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (core == null) {
             core = Holder.core(this);
             if (!core.isConfigured()) { error = "Server hali tizimga ulanmagan."; stopSelf(); return START_NOT_STICKY; }
@@ -71,7 +82,9 @@ public class ServerService extends Service {
                     }
                     running = true;
                     error = "";
+                    bad = 0;
                     Holder.log("Server ishga tushdi: port " + Holder.PORT);
+                    ui.post(this::announce);
                 } catch (BindException e) {
                     error = Holder.PORT + "-port band. Shu telefonda boshqa server (masalan Termux) ishlamayotganini tekshiring.";
                     Holder.log(error);
@@ -88,14 +101,74 @@ public class ServerService extends Service {
         return START_STICKY;
     }
 
+    private int bad;
+    static final String NSD_TYPE = "_zapravka._tcp.";
+    private NsdManager.RegistrationListener nsdReg;
+
+    /**
+     * Wi-Fi tarmog'ida "men Zapravka serveriman" deb e'lon qiladi.
+     * Shunda kassa telefonlari manzil yozmasdan, telefonning manzili o'zgarsa ham, serverni o'zi topadi.
+     */
+    private void announce() {
+        if (nsdReg != null || core == null) return;
+        try {
+            NsdServiceInfo si = new NsdServiceInfo();
+            String nm = core.name();
+            si.setServiceName(("Zapravka " + (nm == null ? "" : nm)).trim());
+            si.setServiceType(NSD_TYPE);
+            si.setPort(Holder.PORT);
+            si.setAttribute("g", core.group());
+            si.setAttribute("id", core.serverId());
+            nsdReg = new NsdManager.RegistrationListener() {
+                @Override public void onRegistrationFailed(NsdServiceInfo i, int e) { Holder.log("Tarmoqda e'lon qilib bo'lmadi (" + e + ")"); }
+                @Override public void onUnregistrationFailed(NsdServiceInfo i, int e) { }
+                @Override public void onServiceRegistered(NsdServiceInfo i) { Holder.log("Tarmoqda e'lon qilindi: kassalar serverni o'zi topadi"); }
+                @Override public void onServiceUnregistered(NsdServiceInfo i) { }
+            };
+            ((NsdManager) getSystemService(NSD_SERVICE)).registerService(si, NsdManager.PROTOCOL_DNS_SD, nsdReg);
+        } catch (Exception e) {
+            nsdReg = null;
+            Holder.log("Tarmoqda e'lon qilib bo'lmadi: " + e.getMessage());
+        }
+    }
+
+    private void unannounce() {
+        if (nsdReg == null) return;
+        try { ((NsdManager) getSystemService(NSD_SERVICE)).unregisterService(nsdReg); } catch (Exception e) { /* */ }
+        nsdReg = null;
+    }
+
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
             if (core == null) return;
-            ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(NOTE_ID, note(summary(core)));
+            final Core c = core;
+            new Thread(() -> {
+                boolean ok = !running || Holder.checkHealth();
+                ui.post(() -> {
+                    if (core != c) return;
+                    if (ok) bad = 0;
+                    else if (++bad >= 3) { bad = 0; restartCore(c); }
+                    ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(NOTE_ID, note(ok ? summary(c) : "Server javob bermayapti, qayta yoqilmoqda..."));
+                });
+            }, "health").start();
             ui.postDelayed(this, 15000);
         }
     };
+
+    /** Server ichida ish to'xtab qolsa (3 marta ketma-ket javob bermasa), uni shu xizmat ichida qayta yoqadi. */
+    private void restartCore(final Core c) {
+        Holder.log("Server 45 soniya javob bermadi, qayta yoqilmoqda");
+        running = false;
+        new Thread(() -> {
+            try { c.stop(); } catch (Exception e) { /* */ }
+            for (int i = 0; i < 6; i++) {
+                try { Thread.sleep(1000); c.start(); running = true; error = ""; Holder.log("Server qayta yoqildi"); return; }
+                catch (Exception e) { error = "Server qayta yoqilmadi: " + e.getMessage(); }
+            }
+            Holder.log(error);
+        }, "server-restart").start();
+    }
 
     static String summary(Core c) {
         if (c.isBlocked()) return "Tizim admini bu serverni blokladi";
@@ -141,6 +214,7 @@ public class ServerService extends Service {
     @Override
     public void onDestroy() {
         ui.removeCallbacksAndMessages(null);
+        unannounce();
         running = false;
         if (core != null) {
             final Core c = core;

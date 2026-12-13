@@ -49,6 +49,8 @@ public class MainActivity extends Activity {
     /** boshqa serverga o'tganda sahifa olib o'tadigan narsalar (kirish kaliti, yuborilmagan yozuvlar) */
     volatile String stash = "";
     volatile boolean switching;
+    volatile boolean finding;
+    long localKickAt;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -87,7 +89,9 @@ public class MainActivity extends Activity {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (!request.isForMainFrame() || current.startsWith(START)) return;
-                // server ochilmadi: ro'yxatdagi boshqa serverni sinab ko'ramiz
+                // server shu telefonda bo'lsa: avval "Telefon server" ilovasini ochib, serverni yoqtiramiz
+                if (kickLocal(current)) return;
+                // server ochilmadi: tarmoqdan shu tizimning boshqa serverini qidiramiz
                 if (!switchServer(null, () -> showStart(true))) showStart(true);
             }
         });
@@ -117,8 +121,53 @@ public class MainActivity extends Activity {
             String server = prefs.getString("server", "");
             if (mode.equals("server") && !server.isEmpty()) web.loadUrl(server);
             else if (mode.equals("local")) web.loadUrl(LOCAL);
-            else web.loadUrl(START);
+            else startFind(); // birinchi ochilish: serverni o'zi qidirib, topsa o'zi ulanadi
         }
+    }
+
+    /** Serverni o'zi qidiradi. Topsa ulanadi, topilmasa tanlash oynasini "topilmadi" xabari bilan ko'rsatadi. */
+    void startFind() {
+        if (finding) return;
+        finding = true;
+        web.loadUrl(START + "?find=1");
+        final List<String> known = servers();
+        String sv = normalize(prefs.getString("server", ""));
+        if (sv != null && !known.contains(sv)) known.add(0, sv);
+        final String group = prefs.getString("group", "");
+        new Thread(() -> {
+            Finder.Hit h = Finder.find(this, known, null, group, t -> runOnUiThread(() -> {
+                if (current.startsWith(START)) web.evaluateJavascript("window.zFind&&zFind(" + JSONObject.quote(t) + ")", null);
+            }));
+            runOnUiThread(() -> {
+                finding = false;
+                if (!current.startsWith(START)) return; // foydalanuvchi bu orada o'zi tanlab bo'ldi
+                if (h == null) { web.loadUrl(START + "?e=2"); return; }
+                prefs.edit().putString("mode", "server").putString("server", h.url).putString("group", h.group).apply();
+                web.clearHistory();
+                web.loadUrl(h.url);
+                android.widget.Toast.makeText(this, "Serverga ulandi: " + Uri.parse(h.url).getHost(), android.widget.Toast.LENGTH_SHORT).show();
+            });
+        }, "find").start();
+    }
+
+    /** Server shu telefonda (127.0.0.1) bo'lsa va javob bermasa, "Telefon server" ilovasini ochib serverni yoqtiradi. */
+    boolean kickLocal(String url) {
+        Uri u = Uri.parse(url == null ? "" : url);
+        String h = u.getHost() == null ? "" : u.getHost();
+        if (!(h.startsWith("127.") || h.equals("localhost"))) return false;
+        if (System.currentTimeMillis() - localKickAt < 60000) return false;
+        localKickAt = System.currentTimeMillis();
+        try {
+            Intent i = new Intent("uz.zapravka.server.START");
+            i.setPackage("uz.zapravka.server");
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            return false;
+        }
+        final String target = url;
+        web.postDelayed(() -> web.loadUrl(target), 6000);
+        return true;
     }
 
     @Override
@@ -162,17 +211,17 @@ public class MainActivity extends Activity {
         final String now = normalize(prefs.getString("server", ""));
         final List<String> cand = servers();
         cand.remove(now);
-        if (cand.isEmpty()) return false;
+        final String group = prefs.getString("group", "");
         switching = true;
         new Thread(() -> {
-            String found = null;
-            for (String u : cand) if (healthy(u)) { found = u; break; }
-            final String f = found;
+            // avval ro'yxatdagi serverlar, keyin Wi-Fi tarmog'idan shu tizimning serveri (telefon manzili o'zgargan bo'lsa ham)
+            Finder.Hit h = Finder.find(this, cand, now, group, null);
+            final String f = h == null ? null : h.url;
             runOnUiThread(() -> {
                 switching = false;
                 if (f == null) { if (none != null) none.run(); return; }
                 stash = carry == null ? "" : carry;
-                prefs.edit().putString("server", f).apply();
+                prefs.edit().putString("server", f).putString("group", h.group).apply();
                 web.clearHistory();
                 web.loadUrl(f);
                 android.widget.Toast.makeText(this, "Server javob bermadi. " + Uri.parse(f).getHost() + " serveriga o'tildi", android.widget.Toast.LENGTH_LONG).show();
@@ -208,6 +257,15 @@ public class MainActivity extends Activity {
         String sv = normalize(prefs.getString("server", ""));
         String cur = normalize(current);
         return sv != null && sv.equals(cur);
+    }
+
+    /** Qo'lda yozilgan serverning tizim belgisini eslab qoladi: keyin manzil o'zgarsa ham o'sha tizimning serveri topiladi. */
+    void rememberGroup(final String url) {
+        new Thread(() -> {
+            JSONObject j = Finder.health(url, 5000);
+            String g = j == null ? "" : j.optString("group", "");
+            if (!g.isEmpty()) runOnUiThread(() -> { if (url.equals(prefs.getString("server", ""))) prefs.edit().putString("group", g).apply(); });
+        }, "group").start();
     }
 
     void showStart(boolean failed) {
@@ -265,9 +323,10 @@ public class MainActivity extends Activity {
                 if (!current.startsWith(START)) return;
                 String url = normalize(addr);
                 if (url == null) return;
-                prefs.edit().putString("mode", "server").putString("server", url).apply();
+                prefs.edit().putString("mode", "server").putString("server", url).remove("group").apply();
                 web.clearHistory();
                 web.loadUrl(url);
+                rememberGroup(url);
             });
         }
 
@@ -320,6 +379,49 @@ public class MainActivity extends Activity {
             String s = stash;
             stash = "";
             return s;
+        }
+
+        /** Boshlang'ich sahifadagi "Qayta qidirish" tugmasi. */
+        @JavascriptInterface
+        public void findServer() {
+            runOnUiThread(() -> { if (current.startsWith(START)) startFind(); });
+        }
+
+        /** "Ulanishni o'zgartirish" oynasini ochadi (server javob bermaganda sahifadagi tugma uchun). */
+        @JavascriptInterface
+        public void changeConnection() {
+            runOnUiThread(() -> { if (onServerPage()) showStart(false); });
+        }
+
+        /**
+         * Shu telefondagi "Telefon server" ilovasini ochib, serverni yoqtiradi (u o'zi yana kassaga qaytaradi).
+         * Faqat server shu telefonda (127.0.0.1) bo'lsa ishlaydi. Natija: ok, missing yoki no.
+         */
+        @JavascriptInterface
+        public String startLocalServer() {
+            final String[] res = {"no"};
+            final Object lock = new Object();
+            runOnUiThread(() -> {
+                String r = "no";
+                try {
+                    Uri u = Uri.parse(current);
+                    String h = u.getHost() == null ? "" : u.getHost();
+                    if (onServerPage() && (h.startsWith("127.") || h.equals("localhost"))) {
+                        Intent i = new Intent("uz.zapravka.server.START");
+                        i.setPackage("uz.zapravka.server");
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(i);
+                        r = "ok";
+                    }
+                } catch (android.content.ActivityNotFoundException e) {
+                    r = "missing";
+                } catch (Exception e) {
+                    r = "no";
+                }
+                synchronized (lock) { res[0] = r; lock.notifyAll(); }
+            });
+            synchronized (lock) { try { lock.wait(1500); } catch (InterruptedException e) { /* */ } }
+            return res[0];
         }
 
         @JavascriptInterface

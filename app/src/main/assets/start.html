@@ -20,6 +20,10 @@
   button { width: 100%; font: inherit; font-weight: 600; min-height: 50px; border-radius: 12px; border: 0; margin-top: 12px; cursor: pointer; }
   .pri { background: var(--acc); color: #fff; }
   .sec { background: var(--ice); color: var(--ink); }
+  .find { text-align: center; padding: 30px 16px; }
+  .spin { width: 46px; height: 46px; margin: 0 auto 16px; border: 5px solid var(--ice); border-top-color: var(--acc); border-radius: 50%; animation: r 0.9s linear infinite; }
+  @keyframes r { to { transform: rotate(360deg); } }
+  .link { background: none; color: var(--mut); text-decoration: underline; font-weight: 400; min-height: 40px; }
   .err { background: #fff0f5; border: 1px solid #ffc2d7; color: #9b0a3f; border-radius: 12px; padding: 12px 14px; margin-bottom: 16px; display: none; }
 </style>
 </head>
@@ -29,6 +33,16 @@
   <p>Qanday ishlashini tanlang</p>
 </header>
 <main>
+  <div class="card find" id="finding" style="display:none">
+    <div class="spin"></div>
+    <h2>Server qidirilmoqda</h2>
+    <p class="note" id="findStep">Bir necha soniya kuting</p>
+    <button class="link" id="manual" type="button">Qo'lda sozlash</button>
+  </div>
+  <div class="err" id="nf">Server topilmadi. Server telefonida "Telefon server" ilovasi ochiq va "Server ishlayapti" yozuvi borligini, bu telefon esa o'sha Wi-Fi yoki hotspotga ulanganini tekshiring.
+    <button class="pri" id="again" type="button">Qayta qidirish</button>
+  </div>
+  <div id="choose">
   <div class="err" id="err">Serverga ulanib bo'lmadi. Internet borligini va manzil to'g'ri yozilganini tekshiring. Server telefonda bo'lsa, u yoqilganini va siz shu Wi-Fi yoki hotspotga ulanganingizni tekshiring.</div>
 
   <div class="card">
@@ -46,6 +60,7 @@
   </div>
 
   <p class="note">Keyin ulanishni o'zgartirish uchun telefonning "Orqaga" tugmasini bosing va "Ulanishni o'zgartirish" ni tanlang.</p>
+  </div>
 </main>
 <script>
   var B = window.ZappBridge;
@@ -55,6 +70,19 @@
     if (s) addr.value = s.replace(/^https?:\/\//, '').replace(/\/$/, '');
   } catch (e) {}
   if (/[?&]e=1/.test(location.search)) document.getElementById('err').style.display = 'block';
+  if (/[?&]e=2/.test(location.search)) document.getElementById('nf').style.display = 'block';
+  var finding = /[?&]find=1/.test(location.search);
+  if (finding) {
+    document.getElementById('finding').style.display = 'block';
+    document.getElementById('choose').style.display = 'none';
+    document.querySelector('header p').textContent = 'Serverga ulanmoqda';
+  }
+  window.zFind = function (t) { document.getElementById('findStep').textContent = t; };
+  document.getElementById('manual').onclick = function () {
+    document.getElementById('finding').style.display = 'none';
+    document.getElementById('choose').style.display = 'block';
+  };
+  document.getElementById('again').onclick = function () { if (B && B.findServer) B.findServer(); };
   document.getElementById('go').onclick = function () {
     var v = addr.value.trim();
     if (!v) { addr.focus(); return; }

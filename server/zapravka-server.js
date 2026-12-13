@@ -78,13 +78,45 @@ if (typeof fetch !== 'function') {
 /* ---------- fayllar ---------- */
 fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
 fs.mkdirSync(BK_DIR, { recursive: true, mode: 0o700 });
-function readJson(f, def) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return def; } }
+/*
+ * Baza fayllari buzilmasligi uchun:
+ * - yangi nusxa avval .tmp ga yoziladi va diskka to'liq tushiriladi (fsync), keyin bir zumda almashtiriladi;
+ * - oldingi to'g'ri nusxa .bak bo'lib qoladi;
+ * - o'qishda fayl buzilgan bo'lsa, .bak, .tmp va oxirgi kunlik zaxiradan tiklanadi, buzilgan fayl alohida saqlab qo'yiladi.
+ */
+function parseFile(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return undefined; } }
+function readJson(f, def, valid = o => o && typeof o === 'object', extra = []) {
+  const exists = fs.existsSync(f);
+  const main = exists ? parseFile(f) : undefined;
+  if (main !== undefined && valid(main)) return main;
+  for (const alt of [f + '.bak', f + '.tmp', ...extra]) {
+    const o = fs.existsSync(alt) ? parseFile(alt) : undefined;
+    if (o === undefined || !valid(o)) continue;
+    if (exists) {
+      try { fs.renameSync(f, f + '.buzilgan-' + Date.now()); } catch (e) {}
+      console.error('DIQQAT: ' + path.basename(f) + ' buzilgan edi, ' + path.basename(alt) + ' nusxasidan tiklandi.');
+    }
+    try { writeJson(f, o); } catch (e) {}
+    return o;
+  }
+  if (exists) { try { fs.renameSync(f, f + '.buzilgan-' + Date.now()); } catch (e) {} console.error('DIQQAT: ' + path.basename(f) + ' buzilgan va tiklab bo\'lmadi.'); }
+  return def;
+}
+function fsyncDir(d) { try { const fd = fs.openSync(d, 'r'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } } catch (e) {} }
 function writeJson(f, o) {
   const tmp = f + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(o), { mode: 0o600 });
+  const fd = fs.openSync(tmp, 'w', 0o600);
+  try { fs.writeSync(fd, JSON.stringify(o)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  try { if (fs.existsSync(f)) fs.copyFileSync(f, f + '.bak'); } catch (e) {}
   fs.renameSync(tmp, f);
+  /* birinchi yozuvda ham zaxira nusxa bo'lsin */
+  try { if (!fs.existsSync(f + '.bak')) fs.copyFileSync(f, f + '.bak'); } catch (e) {}
+  fsyncDir(path.dirname(f));
 }
-let db = readJson(DB_FILE, null);
+function lastDailyBackups() {
+  try { return fs.readdirSync(BK_DIR).filter(n => /^db-\d{4}-\d\d-\d\d\.json$/.test(n)).sort().reverse().slice(0, 7).map(n => path.join(BK_DIR, n)); } catch (e) { return []; }
+}
+let db = readJson(DB_FILE, null, o => o && typeof o === 'object' && o.docs && typeof o.docs === 'object', lastDailyBackups());
 if (!db || typeof db !== 'object' || !db.docs) db = { seq: 0, docs: {}, deleted: {} };
 db.deleted = db.deleted || {};
 db.sent = db.sent || {};
@@ -360,7 +392,7 @@ function normUrl(u) {
   }
   try { const x = new URL(a); return x.protocol + '//' + x.host; } catch (e) { return ''; }
 }
-let peer = readJson(PEER_FILE, null);
+let peer = readJson(PEER_FILE, null, o => o && typeof o === 'object' && typeof o.id === 'string' && typeof o.secret === 'string');
 if (!peer || !peer.id || !peer.secret) peer = { id: 'srv-' + rnd(6), secret: rnd(32), name: '' };
 peer.links = peer.links && typeof peer.links === 'object' ? peer.links : {};
 peer.seeds = Array.isArray(peer.seeds) ? peer.seeds : [];
@@ -856,7 +888,8 @@ async function api(req, res, url) {
     const list = usersAll();
     return send(res, 200, { hasUsers: list.length > 0, needCode: PUBLIC && !list.length, users: list.filter(u => u.status === 'active').map(pub), station: settings().station || '', version: VERSION, app: !!appHtml(), joining: joinWait(), server: { id: peer.id, name: peer.name }, servers: clientServers() });
   }
-  if (m === 'GET' && p === 'health') return send(res, 200, { ok: !joinWait(), version: VERSION, app: !!appHtml(), docs: Object.keys(db.docs).length, id: peer.id, server: peer.name, blocked: !!peer.blocked, ready: !joinWait() });
+  /* group: bitta tizimdagi serverlarning umumiy belgisi (kalitning o'zi emas). Kassa ilovasi o'z tizimining serverini shu bilan taniydi */
+  if (m === 'GET' && p === 'health') return send(res, 200, { ok: !joinWait(), version: VERSION, app: !!appHtml(), docs: Object.keys(db.docs).length, id: peer.id, server: peer.name, blocked: !!peer.blocked, ready: !joinWait(), group: peer.cluster ? sha('group:' + peer.cluster).slice(0, 16) : '' });
   if (p.startsWith('peer/')) return peerApi(req, res, p, m);
   if (joinWait() && p !== 'setup' && p !== 'import') return send(res, 503, { error: joinWait() });
   if ((p === 'setup' || p === 'import') && joinWait()) return send(res, 409, { error: joinWait() });

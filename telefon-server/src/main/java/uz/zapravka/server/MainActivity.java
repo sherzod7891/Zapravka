@@ -61,9 +61,42 @@ public class MainActivity extends Activity {
         root.setPadding(p, p, p, p);
         sv.addView(root);
         setContentView(sv);
+        Holder.init(this);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0)
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
         build();
+        autoStart(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        autoStart(i);
+    }
+
+    /**
+     * Kassa ilovasi shu telefondagi server javob bermayotganini ko'rib, bu oynani ochdi.
+     * Server sozlangan bo'lsa, uni yoqamiz va javob bera boshlagach kassaga qaytamiz.
+     * Yoqilmasa, oyna ochiq qoladi va xatoni ko'rsatadi.
+     */
+    private void autoStart(Intent i) {
+        if (i == null || !"uz.zapravka.server.START".equals(i.getAction())) return;
+        setIntent(new Intent(this, MainActivity.class));
+        final Core c = Holder.core(this);
+        if (!c.isConfigured() || c.isBlocked()) return;
+        Holder.setWanted(this, true);
+        ServerService.error = "";
+        Holder.log("Kassa ilovasi so'radi: server yoqilmoqda");
+        try { ServerService.start(this); }
+        catch (Exception e) { ServerService.error = "Server yoqilmadi: " + e.getMessage(); Holder.log(ServerService.error); return; }
+        new Thread(() -> {
+            for (int k = 0; k < 20; k++) {
+                try { Thread.sleep(500); } catch (InterruptedException e) { return; }
+                if (!ServerService.error.isEmpty()) return;
+                if (ServerService.running && Holder.checkHealth()) { ui.post(this::finish); return; }
+            }
+        }, "autostart").start();
     }
 
     @Override
@@ -84,6 +117,7 @@ public class MainActivity extends Activity {
             Core c = Holder.core(MainActivity.this);
             if (c.isConfigured() != configuredShown) build();
             if (configuredShown) update(c);
+            if (ServerService.running && System.currentTimeMillis() - Holder.healthAt > 5000) new Thread(Holder::checkHealth, "health").start();
             ui.postDelayed(this, 2000);
         }
     };
@@ -239,11 +273,16 @@ public class MainActivity extends Activity {
         tips.addView(text("Telefon zaryadkada va Wi-Fi da tursin. Bitta server o'chsa yoki internetdan uzilsa, qolgan serverlar ishlayveradi va u qaytganda hammasi o'zi tenglashadi.", 14, MUTED));
         space(tips, 10);
         batteryBtn = button("Batareya tejashdan chiqarish", false);
-        batteryBtn.setOnClickListener(v -> {
-            try { startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); }
-            catch (Exception e) { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
-        });
+        batteryBtn.setOnClickListener(v -> askBattery());
         tips.addView(batteryBtn);
+        if (isXiaomi()) {
+            space(tips, 8);
+            Button auto = button("Avtomatik ishga tushishga ruxsat berish", false);
+            auto.setOnClickListener(v -> openAutostart());
+            tips.addView(auto);
+            space(tips, 4);
+            tips.addView(text("Xiaomi, Redmi va POCO telefonlari fondagi ilovalarni o'zi yopib qo'yadi. Ochilgan ro'yxatda \"Telefon server\" ni yoqing.", 13, MUTED));
+        }
         root.addView(tips);
         space(12);
 
@@ -266,6 +305,45 @@ public class MainActivity extends Activity {
                 .show());
         root.addView(leave);
         update(c);
+        // birinchi marta: batareya tejash serverni o'chirib qo'ymasligi uchun darhol so'raymiz
+        android.content.SharedPreferences sp = getSharedPreferences("ui", MODE_PRIVATE);
+        if (Build.VERSION.SDK_INT >= 23 && !sp.getBoolean("askedBattery", false)
+                && !((PowerManager) getSystemService(POWER_SERVICE)).isIgnoringBatteryOptimizations(getPackageName())) {
+            sp.edit().putBoolean("askedBattery", true).apply();
+            ui.postDelayed(this::askBattery, 800);
+        }
+    }
+
+    /** Android'ning "batareya tejashdan chiqarish" oynasini to'g'ridan-to'g'ri ochadi. */
+    private void askBattery() {
+        if (Build.VERSION.SDK_INT < 23) return;
+        try {
+            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            i.setData(android.net.Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Exception e) {
+            try { startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); }
+            catch (Exception e2) { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
+        }
+    }
+
+    private static boolean isXiaomi() {
+        String m = (Build.MANUFACTURER + " " + Build.BRAND).toLowerCase(Locale.ROOT);
+        return m.contains("xiaomi") || m.contains("redmi") || m.contains("poco");
+    }
+
+    private void openAutostart() {
+        try {
+            Intent i = new Intent();
+            i.setComponent(new android.content.ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"));
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                i.setData(android.net.Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            } catch (Exception e2) { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
+        }
     }
 
     private void leaveSystem() {
@@ -285,6 +363,7 @@ public class MainActivity extends Activity {
         String err = ServerService.error;
         if (c.isBlocked()) { status.setText("Tizim admini bu serverni blokladi"); status.setTextColor(BAD); }
         else if (run && !c.isSynced()) { status.setText("Boshqa serverlardan ma'lumot olinmoqda..."); status.setTextColor(ACCENT); }
+        else if (run && !Holder.healthy && Holder.healthAt > 0) { status.setText("Server yoqilgan, lekin javob bermayapti. Bir oz kuting, o'zi qayta yoqiladi."); status.setTextColor(BAD); }
         else if (run) { status.setText("Server ishlayapti"); status.setTextColor(OK); }
         else if (!err.isEmpty()) { status.setText(err); status.setTextColor(BAD); }
         else if (Holder.wanted(this)) { status.setText("Ishga tushmoqda..."); status.setTextColor(ACCENT); }
