@@ -643,7 +643,7 @@ function merge(snap) {
 const TOK = 'zapravka.tok';
 let tok = ''; try { tok = localStorage.getItem(TOK) || ''; } catch (e) {}
 let srvSeq = 0, srvBusy = false, srvWantFull = false, srvDown = false, srvRetry = false, srvTick = 0;
-const srvDownMsg = 'Serverga ulanib bo\'lmadi. Server telefoni yoqilganini va shu Wi-Fi\'ga ulanganingizni tekshiring.';
+const srvDownMsg = 'Serverga ulanib bo\'lmadi. Internet yoki Wi-Fi borligini va server yoqilganini tekshiring.';
 async function api(path, opt = {}) {
   let r;
   try {
@@ -663,18 +663,20 @@ function srvTake(id, v) {
   map[id] = v; return true;
 }
 async function srvTgLoad() { try { srvTg = { ...srvTg, ...(await api('tg')) }; } catch (e) {} }
-let srvNeedCode = false, srvPubKey = '';
+let srvNeedCode = false, srvPubKey = '', srvJoin = '';
 async function srvPublic() {
   try {
     const j = await api('public');
     srvDown = false;
     srvNeedCode = !!j.needCode;
+    srvJoin = j.joining || '';
+    srvFails = 0; srvKeepList(j.servers);
     if (!tok) { st.settings.users = j.users || []; saveLocal(); }
     if (!cloudReady) cloudReady = true;
     setSync('Serverga ulangan');
-  } catch (e) { srvDown = true; cloudReady = true; setSync('Server bilan aloqa yo\'q', true); }
+  } catch (e) { srvDown = true; cloudReady = true; setSync('Server bilan aloqa yo\'q', true); if (++srvFails >= 3) srvFailover(); }
   /* kirish oynasini faqat nimadir o'zgarganda qayta chizamiz, aks holda yozilayotgan PIN o'chib ketadi */
-  const key = JSON.stringify([srvDown, srvNeedCode, tok ? '' : users().map(u => [u.id, u.name, u.role])]);
+  const key = JSON.stringify([srvDown, srvNeedCode, srvJoin, tok ? '' : users().map(u => [u.id, u.name, u.role])]);
   if (!me() && (key !== srvPubKey || !$('#app').innerHTML)) { srvPubKey = key; render(); }
 }
 function srvLogin(r) {
@@ -723,6 +725,7 @@ async function srvSync(full) {
       for (const map of [st.shifts, st.kirim]) for (const k of Object.keys(map)) if (!ids.has(k) && !st.pending.includes(k)) { delete map[k]; ch = true; }
     }
     srvSeq = j.seq;
+    srvFails = 0; srvKeepList(j.servers);
     if (j.me) { const u = users().find(x => x.id === j.me.id); if (!u) { users().push(j.me); ch = true; } else if (u.role !== j.me.role || u.status !== j.me.status) { Object.assign(u, j.me); ch = true; } }
     if (!cloudReady) { cloudReady = true; ch = true; }
     if (isRole('admin') && migrate()) ch = true;
@@ -731,13 +734,69 @@ async function srvSync(full) {
     if (!st.pending.length) setSync('Serverga ulangan');
   } catch (e) {
     if (e.code === 'auth') srvAuthLost();
-    else { srvDown = true; srvRetry = true; setSync('Server bilan aloqa yo\'q. Yozganlaringiz telefonda turibdi', true); }
+    else { srvDown = true; srvRetry = true; setSync('Server bilan aloqa yo\'q. Yozganlaringiz telefonda turibdi', true); if (++srvFails >= 3) srvFailover(); }
   } finally {
     srvBusy = false;
     if (srvWantFull) { srvWantFull = false; srvSync(true); }
   }
 }
+/* ---------- bitta server o'chsa yoki internetdan uzilsa, boshqasiga o'tish ---------- */
+const SRVS = 'zapravka.srvs';
+let srvFails = 0, srvFoAt = 0;
+function srvKeepList(list) {
+  if (!Array.isArray(list)) return;
+  const urls = [], loop = /^127\.|^localhost$/.test(location.hostname);
+  /* 127.0.0.1 faqat shu telefonning o'zidagi server (Telefon server ilovasi shu telefonda bo'lsa) */
+  list.forEach(x => (x.urls || []).forEach(u => { u = String(u); if (/^https?:\/\/[^/]+$/.test(u) && (loop || !/^http:\/\/(127\.|localhost)/.test(u)) && !urls.includes(u)) urls.push(u); }));
+  const js = JSON.stringify(urls);
+  try { if (localStorage.getItem(SRVS) === js) return; localStorage.setItem(SRVS, js); } catch (e) {}
+  try { if (window.ZappBridge && window.ZappBridge.setServers) window.ZappBridge.setServers(js); } catch (e) {}
+}
+async function srvFailover() {
+  if (Date.now() - srvFoAt < 30000) return;
+  srvFoAt = Date.now();
+  let urls = []; try { urls = JSON.parse(localStorage.getItem(SRVS) || '[]'); } catch (e) {}
+  urls = urls.filter(u => u !== location.origin);
+  if (!urls.length) return;
+  /* kirish kaliti va hali serverga yetmagan yozuvlar yangi serverga olib o'tiladi */
+  const stash = JSON.stringify({ v: 1, tok, me: meId, docs: st.pending.filter(id => !st.deleted.includes(id)).map(id => ({ id, data: getObj(id) })).filter(d => d.data), deleted: st.deleted });
+  if (window.ZappBridge && window.ZappBridge.failover) {
+    try { if (window.ZappBridge.failover(stash) === 'ok') setSync('Server javob bermayapti. Boshqa serverga o\'tilmoqda…', true); } catch (e) {}
+    return;
+  }
+  for (const u of urls) {
+    try {
+      const c = new AbortController(), t = setTimeout(() => c.abort(), 4000);
+      await fetch(u + '/api/health', { mode: 'no-cors', cache: 'no-store', signal: c.signal });
+      clearTimeout(t);
+      setSync('Server javob bermayapti. Boshqa serverga o\'tilmoqda…', true);
+      location.href = u + '/#zfo=' + encodeURIComponent(stash);
+      return;
+    } catch (e) {}
+  }
+}
+function srvTakeStash() {
+  let raw = '';
+  try { if (window.ZappBridge && window.ZappBridge.takeStash) raw = window.ZappBridge.takeStash() || ''; } catch (e) {}
+  const m = /^#zfo=(.+)$/.exec(location.hash);
+  if (m) { if (!raw) try { raw = decodeURIComponent(m[1]); } catch (e) {} try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { location.hash = ''; } }
+  if (!raw) return;
+  let o; try { o = JSON.parse(raw); } catch (e) { return; }
+  if (!o || o.v !== 1) return;
+  if (/^[a-f0-9]{48}$/.test(String(o.tok || '')) && !tok) { tok = o.tok; try { localStorage.setItem(TOK, tok); } catch (e) {} if (o.me) login({ id: String(o.me) }); }
+  for (const d of Array.isArray(o.docs) ? o.docs : []) {
+    if (!d || typeof d.id !== 'string' || !/^[A-Za-z0-9_.~:@+-]{1,80}$/.test(d.id) || !d.data || typeof d.data !== 'object') continue;
+    const cur = getObj(d.id);
+    if (cur && (cur.updatedAt || 0) >= (d.data.updatedAt || 0)) continue;
+    if (d.id === 'settings') st.settings = { ...clone(DEF), ...d.data }; else (isK(d.id) ? st.kirim : st.shifts)[d.id] = d.data;
+    if (!st.pending.includes(d.id)) st.pending.push(d.id);
+  }
+  for (const id of Array.isArray(o.deleted) ? o.deleted : []) if (typeof id === 'string' && id !== 'settings' && !st.deleted.includes(id)) { st.deleted.push(id); delete st.shifts[id]; delete st.kirim[id]; }
+  srvRetry = true; saveLocal();
+  toast('Boshqa serverga o\'tildi. Ishni davom ettirishingiz mumkin');
+}
 function srvStart() {
+  srvTakeStash();
   cloudReady = false; setSync('Serverga ulanmoqda…');
   col = { doc: id => ({ set: o => api('doc/' + encodeURIComponent(id), { method: 'PUT', body: { data: o } }), delete: () => api('doc/' + encodeURIComponent(id), { method: 'DELETE' }) }) };
   if (!tok) { meId = null; srvPublic(); } else { srvSync(true); srvTgLoad(); }
@@ -837,6 +896,7 @@ function render() {
     renderTop(null);
     if (!users().length && !cloudReady) { app.innerHTML = '<p class="empty">Ma\'lumotlar yuklanmoqda…</p>'; return; }
     if (SERVER && srvDown) { app.innerHTML = hero('Server bilan aloqa yo\'q', '<p>' + esc(srvDownMsg) + '</p>') + '<div class="act"><button class="pri" id="srvRetry" type="button">Qayta urinish</button></div>'; $('#srvRetry').onclick = () => { setSync('Serverga ulanmoqda…'); srvPublic(); }; return; }
+    if (SERVER && srvJoin && !users().length) { app.innerHTML = hero('Server ruxsat kutmoqda', '<p>' + esc(srvJoin) + '</p><p>Ruxsat berilgach, ma\'lumotlar o\'zi keladi va shu yerda kirish oynasi chiqadi.</p>'); return; }
     app.innerHTML = authHtml(); bindAuth(); return;
   }
   const views = ROLE_VIEWS[u.role] || [];
@@ -1661,7 +1721,8 @@ function setHtml() {
       '<label>Chat raqami (chat id)<input id="tgChat" inputmode="numeric" autocomplete="off" placeholder="Masalan, 123456789"></label>' +
       '<label style="flex-direction:row;align-items:center;gap:10px;color:var(--ink);font-size:15px"><input type="checkbox" id="tgAuto" style="width:22px;min-height:22px"> Smena yopilganda o\'zi yuborsin</label></div>' +
       '<p class="note" id="tgInfo">Yuklanmoqda…</p><div class="act" style="margin-top:10px"><button class="pri" id="tgSave">Saqlash</button><button class="sec" id="tgFind">Chat raqamini topish</button><button class="sec" id="tgTest">Sinov xabari</button></div></div>' +
-      '<h2>Server manzili</h2><div class="card"><p style="margin:0 0 6px">Boshqa telefonlar brauzerda shu manzilni ochadi:</p><p style="margin:0" id="srvAddr"><b>…</b></p><p class="note">Hamma telefonlar server telefoni bilan bitta Wi-Fi\'da yoki uning hotspotida bo\'lishi kerak. Ma\'lumot server telefonidagi bazada saqlanadi va har kuni o\'zi zaxiraga olinadi.</p></div>'
+      '<h2>Server manzili</h2><div class="card"><p style="margin:0 0 6px">Boshqa telefonlar brauzerda shu manzilni ochadi:</p><p style="margin:0" id="srvAddr"><b>…</b></p><p class="note" id="srvNote">Hamma telefonlar server telefoni bilan bitta Wi-Fi\'da yoki uning hotspotida bo\'lishi kerak. Ma\'lumot server telefonidagi bazada saqlanadi va har kuni o\'zi zaxiraga olinadi.</p></div>' +
+      (isRole('admin') ? '<h2>Serverlar</h2><div class="card"><p style="margin:0 0 10px">Bir nechta server (internetdagi server, zapravkadagi telefonlar) bitta tizimda ishlaydi va ma\'lumotni bir-biriga o\'zi yuboradi. Bittasi o\'chsa yoki internetdan uzilsa, kassa ilovasi boshqasiga o\'tadi. Yangi server faqat siz yaratgan token va kod bilan qo\'shiladi.</p><div class="act" style="margin:0 0 12px"><button class="pri" id="srvNew" type="button">Yangi server qo\'shish</button></div><div id="srvList" class="list"><p class="note">Yuklanmoqda…</p></div></div>' : '')
     : STANDALONE ?
       '<h2>Telegram bot</h2><div class="card"><p style="margin:0 0 10px">Smena yopilganda hisobot shu bot orqali Telegramga o\'zi ketadi. Token va chat raqami faqat shu telefonda saqlanadi va zaxira fayliga tushmaydi.</p>' +
       '<ol class="note" style="padding-left:20px;margin:0 0 12px"><li>Telegramda @BotFather ga /newbot yozib, bot oching va bergan tokenni nusxalang.</li><li>O\'z botingizga kirib /start bosing (yoki botni hisobot guruhiga qo\'shib, guruhga bitta xabar yozing).</li><li>Tokenni shu yerga joylab, "Chat raqamini topish" ni bosing.</li></ol>' +
@@ -1673,13 +1734,70 @@ function setHtml() {
       '<h2>Telegram</h2><div class="card"><p style="margin:0">Smena yopilgach, hisobot sahifasida <b>Telegramga yuborish</b> tugmasi chiqadi. U Telegramni hisobot matni bilan ochadi, siz chatni tanlab yuborasiz.</p><p class="note">Hisobot o\'zi ketishi uchun dasturning telefon brauzerida ishlaydigan nusxasi kerak: Claude sahifasi Telegramga o\'zi ulana olmaydi. Nusxani shu tugma bilan saqlab oling.</p><div class="act" style="margin-top:10px"><button class="sec" id="getCopy">Telefon uchun nusxani saqlash</button></div></div>' +
       '<h2>Bir nechta telefon</h2><div class="card"><p style="margin:0">Xodimlar har biri o\'z telefonidan kirishi uchun bitta telefon server bo\'ladi. Server fayli Termux ilovasida ishlaydi, boshqa telefonlar Wi-Fi orqali brauzerda ulanadi.</p><div class="act" style="margin-top:10px"><button class="sec" id="getSrv">Server faylini saqlash</button></div></div>') +
     '<h2>Ma\'lumotlar</h2><div class="card"><p style="margin:0 0 6px">Holat: <b id="where"></b></p>' +
-      '<p class="note" style="margin:0 0 14px">' + (SERVER ? 'Ma\'lumot server telefonidagi umumiy bazada saqlanadi, hamma xodimlar bir xil ma\'lumotni ko\'radi. Zaxira faylida xodimlarning shifrlangan PINlari ham bo\'ladi, uni begona odamga bermang.' : STANDALONE ? 'Bu nusxada ma\'lumot faqat shu telefon brauzerida saqlanadi. Brauzer tarixini tozalasangiz o\'chib ketadi, shuning uchun har hafta zaxira oling. Claude\'dagi dasturdan olingan zaxirani shu yerda tiklasangiz, eski smenalar ham ko\'chadi.' : 'Claude hisobingizga kirgan holda ochsangiz, ma\'lumot bulutda saqlanadi va boshqa qurilmada ham ko\'rinadi. Faqat siz ko\'rasiz. Baribir vaqti-vaqti bilan zaxira nusxa olib qo\'ying.') + '</p>' +
+      '<p class="note" style="margin:0 0 14px">' + (SERVER ? 'Ma\'lumot serverdagi umumiy bazada saqlanadi. Har bir xodim o\'z lavozimiga tegishli qismini ko\'radi: operatorga faqat ochiq smena, oxirgi smena va o\'zi yozgan smenalar boradi. Zaxira faylida xodimlarning shifrlangan PINlari ham bo\'ladi, uni begona odamga bermang.' : STANDALONE ? 'Bu nusxada ma\'lumot faqat shu telefon brauzerida saqlanadi. Brauzer tarixini tozalasangiz o\'chib ketadi, shuning uchun har hafta zaxira oling. Claude\'dagi dasturdan olingan zaxirani shu yerda tiklasangiz, eski smenalar ham ko\'chadi.' : 'Claude hisobingizga kirgan holda ochsangiz, ma\'lumot bulutda saqlanadi va boshqa qurilmada ham ko\'rinadi. Faqat siz ko\'rasiz. Baribir vaqti-vaqti bilan zaxira nusxa olib qo\'ying.') + '</p>' +
       '<div class="act" style="margin-top:0"><button class="sec" id="bFile">Zaxirani faylga saqlash</button><button class="sec" id="bCopy">Zaxirani nusxalash</button></div>' +
       '<h3 style="font-size:17px;margin:20px 0 8px">Zaxiradan tiklash</h3><label>Zaxira faylini tanlang<input type="file" id="bIn" accept=".json,application/json,text/plain"></label>' +
       '<label style="margin-top:10px">Yoki zaxira matnini shu yerga joylang<textarea id="bTxt" placeholder="{&quot;app&quot;:&quot;zapravka&quot;, …}"></textarea></label>' +
       '<button class="pri" id="bRestore" style="width:100%;margin-top:10px">Tiklash</button><p class="note">Tiklashda mavjud smenalar o\'chmaydi: zaxiradagi yangiroq yozuvlar qo\'shiladi.</p></div>';
 }
+const SRV_ST = { active: 'Ishlayapti', blocked: 'Bloklangan', removed: 'O\'chirilgan' };
+function agoTxt(ms) { if (!ms) return ''; const s = Math.max(0, Math.round((Date.now() - ms) / 1000)); return s < 90 ? 'hozirgina' : s < 5400 ? Math.round(s / 60) + ' daqiqa oldin' : s < 172800 ? Math.round(s / 3600) + ' soat oldin' : dmy(dstr(new Date(ms))); }
+const hostOf = u => String(u || '').replace(/^https?:\/\//, '');
+/* yangi server uchun token va kod: faqat bir marta ko'rsatiladi */
+async function srvInvite() {
+  let name = '';
+  const ok = await ask('Yangi server qo\'shish', '<p>Token va kod yaratiladi. Ularni yangi serverga (telefonda "Telefon server" ilovasiga) kiritasiz. Token bir marta ishlaydi va 3 kun amal qiladi.</p><label>Server nomi<input id="invName" maxlength="60" placeholder="Masalan, Kassa yonidagi telefon"></label>', 'Token yaratish');
+  if (!ok) return;
+  name = srvInvite.last || '';
+  let r; try { r = await api('servers/invite', { method: 'POST', body: { name } }); } catch (e) { toast(e.code === 'unavailable' ? srvDownMsg : e.message); return; }
+  const addr = (r.urls || []).filter(u => !/^http:\/\/127\./.test(u)).map(hostOf);
+  const txt = 'Telefon server uchun\nServer manzili: ' + (addr[0] || location.host) + '\nToken: ' + r.token + '\nKod: ' + r.code;
+  const m = $('#modal');
+  m.innerHTML = '<div class="mbox" role="dialog" aria-modal="true"><h3>Token va kod tayyor</h3>' +
+    '<p class="note" style="margin:0 0 8px">Ularni yangi serverga kiriting. Bu oyna yopilgach kod qayta ko\'rsatilmaydi. Kodni begona odamga bermang.</p>' +
+    '<div class="card" style="padding:12px"><small>Server manzili</small><div style="font:600 17px/1.4 monospace;word-break:break-all">' + (addr.length ? addr.map(esc).join('<br>') : esc(location.host)) + '</div>' +
+    '<small style="display:block;margin-top:10px">Token</small><div style="font:700 19px/1.4 monospace;letter-spacing:1px;word-break:break-all">' + esc(r.token) + '</div>' +
+    '<small style="display:block;margin-top:10px">Kod</small><div style="font:700 26px/1.3 monospace;letter-spacing:4px">' + esc(r.code) + '</div>' +
+    '<small style="display:block;margin-top:10px">Amal qiladi: ' + esc(dmy(dstr(new Date(r.exp)))) + ' gacha, bir marta</small></div>' +
+    '<div class="act"><button class="sec" id="invCopy" type="button">Nusxalash</button><button class="pri" id="invClose" type="button">Yopish</button></div></div>';
+  m.hidden = false;
+  $('#invCopy').onclick = () => { try { navigator.clipboard.writeText(txt).then(() => toast('Nusxalandi'), () => showText('Token va kod', txt)); } catch (e) { showText('Token va kod', txt); } };
+  $('#invClose').onclick = () => { m.hidden = true; m.innerHTML = ''; srvListLoad(); };
+}
+async function srvListLoad() {
+  const box = $('#srvList'); if (!box) return;
+  const nb = $('#srvNew'); if (nb) nb.onclick = () => {
+    srvInvite.last = '';
+    setTimeout(() => { const i = $('#invName'); if (i) i.oninput = () => { srvInvite.last = i.value.trim(); }; }, 0);
+    srvInvite();
+  };
+  let j; try { j = await api('servers'); } catch (e) { box.innerHTML = '<p class="note">' + esc(e.code === 'unavailable' ? srvDownMsg : e.message) + '</p>'; return; }
+  if (!document.body.contains(box)) return;
+  const byId = Object.fromEntries(j.list.map(x => [x.id, x]));
+  const linkTxt = x => x.id === j.self ? 'siz shu serverga ulangansiz' : x.status !== 'active' ? '' : x.link === 'ok' ? 'aloqa bor' : x.link === 'offline' ? 'aloqa yo\'q' + (x.lastOk ? ', oxirgi aloqa ' + agoTxt(x.lastOk) : '') : 'aloqa kutilmoqda';
+  box.innerHTML = (j.blocked ? '<p class="neg" style="margin:0 0 8px">Siz ulangan server bloklangan.</p>' : '') +
+    (j.invites && j.invites.length ? '<p class="note" style="margin:0 0 6px">Ishlatilmagan tokenlar:</p>' + j.invites.map(x => '<div class="card" style="padding:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><span><b>' + esc(x.name || 'Nomsiz') + '</b><br><small>' + (x.status === 'expired' ? 'muddati o\'tgan' : esc(dmy(dstr(new Date(x.exp)))) + ' gacha') + '</small></span><button class="sec" data-inv="' + esc(x.id) + '" type="button">Bekor qilish</button></div>').join('') : '') +
+    j.list.map(x => '<div class="card" style="padding:12px"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><b>' + esc(x.name) + (x.id === j.self ? ' (shu server)' : '') + '</b><span class="' + (x.status === 'active' ? '' : 'neg') + '">' + esc(SRV_ST[x.status] || x.status) + '</span></div>' +
+      '<small>' + esc(x.device || '') + (x.version ? ', versiya ' + esc(x.version) : '') + (linkTxt(x) ? '. ' + esc(linkTxt(x)) : '') + '</small>' +
+      ((x.urls || []).length ? '<small style="display:block;word-break:break-all">' + x.urls.filter(u => !/^http:\/\/127\./.test(u)).map(u => esc(hostOf(u))).join(', ') + '</small>' : '') +
+      (x.id === j.self ? '' : '<div class="act" style="margin-top:8px">' + (x.status === 'blocked' ? '<button class="pri" data-sa="unblock" data-sid="' + esc(x.id) + '" type="button">Ruxsat berish</button><button class="sec" data-sa="remove" data-sid="' + esc(x.id) + '" type="button">Ro\'yxatdan o\'chirish</button>' : '<button class="dng" data-sa="block" data-sid="' + esc(x.id) + '" type="button">Bloklash</button>') + '</div>') + '</div>').join('');
+  box.onclick = async e => {
+    const iv = e.target.closest('[data-inv]');
+    if (iv) {
+      if (!await ask('Token bekor qilinsinmi?', '<p>Bu token bilan endi hech qaysi server ulana olmaydi.</p>', 'Bekor qilish', true)) return;
+      try { await api('servers/invite/' + encodeURIComponent(iv.dataset.inv), { method: 'POST', body: {} }); toast('Token bekor qilindi'); } catch (er) { toast(er.code === 'unavailable' ? srvDownMsg : er.message); }
+      return srvListLoad();
+    }
+    const b = e.target.closest('[data-sa]'); if (!b) return;
+    const x = byId[b.dataset.sid], act = b.dataset.sa;
+    const q = { unblock: ['Ruxsat berilsinmi?', '<p><b>' + esc(x.name) + '</b> yana boshqa serverlar bilan ma\'lumot almashadi va unga ulangan xodimlar ishlay oladi.</p>', 'Ruxsat berish'], block: ['Bloklansinmi?', '<p><b>' + esc(x.name) + '</b> boshqa serverlar bilan ma\'lumot almashmaydi va unga ulangan xodimlar ishlay olmaydi. Keyin yana ruxsat berish mumkin.</p>', 'Bloklash', true], remove: ['Ro\'yxatdan o\'chirilsinmi?', '<p><b>' + esc(x.name) + '</b> ro\'yxatdan yo\'qoladi va qayta ulana olmaydi. Qayta qo\'shish uchun yangi token kerak bo\'ladi.</p>', 'O\'chirish', true] }[act];
+    if (!await ask(q[0], q[1], q[2], q[3])) return;
+    try { await api('servers/' + encodeURIComponent(x.id), { method: 'POST', body: { action: act } }); toast(act === 'unblock' ? 'Ruxsat berildi' : act === 'block' ? 'Bloklandi' : 'O\'chirildi'); } catch (er) { toast(er.code === 'unavailable' ? srvDownMsg : er.message); }
+    srvListLoad();
+  };
+}
 async function bindSrvSet() {
+  srvListLoad();
   const tk = $('#tgTok'), ch = $('#tgChat'), au = $('#tgAuto'), info = $('#tgInfo');
   const show = () => { info.textContent = srvTg.ready ? 'Tayyor' + (srvTg.chatName ? ': hisobot "' + srvTg.chatName + '" chatiga boradi.' : '.') + (srvTg.queue ? ' Navbatda ' + srvTg.queue + ' ta hisobot bor.' : '') : srvTg.hasToken ? 'Token saqlangan. Chat raqamini kiriting yoki "Chat raqamini topish" ni bosing.' : 'Token va chat raqamini kiriting.'; };
   const fill = () => { ch.value = srvTg.chat || ''; au.checked = srvTg.auto !== false; tk.value = ''; tk.placeholder = srvTg.hasToken ? 'Saqlangan. Almashtirish uchun yangisini yozing' : '123456:ABC…'; show(); };
@@ -1704,6 +1822,8 @@ async function bindSrvSet() {
     const i = await api('info'), box = $('#srvAddr'); if (!box) return;
     const h = location.hostname, local = /^(127\.|localhost$)/.test(h);
     const list = local ? (i.ips || []).map(ip => 'http://' + ip + ':' + i.port) : [location.origin];
+    const nt = $('#srvNote'); if (nt && location.protocol === 'https:') nt.textContent = 'Bu internetdagi server: xodimlar istalgan joydan internet orqali kiradi. Ma\'lumot serverdagi bazada saqlanadi va har kuni o\'zi zaxiraga olinadi.' + (i.version ? ' Server versiyasi: ' + i.version + '.' : '');
+    else if (nt && i.version) nt.textContent += ' Server versiyasi: ' + i.version + '.';
     box.innerHTML = list.length ? list.map(a => '<b>' + esc(a) + '</b>').join('<br>') : 'Telefon IP manzilini Wi-Fi sozlamalaridan ko\'ring va oxiriga <b>:' + esc(i.port) + '</b> qo\'shing (hotspotda odatda <b>http://192.168.43.1:' + esc(i.port) + '</b>).';
   } catch (e) {}
 }

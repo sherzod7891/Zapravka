@@ -29,11 +29,11 @@
   <p>Qanday ishlashini tanlang</p>
 </header>
 <main>
-  <div class="err" id="err">Serverga ulanib bo'lmadi. Server telefoni yoqilganini, unda server ishlab turganini va siz shu Wi-Fi yoki hotspotga ulanganingizni tekshiring.</div>
+  <div class="err" id="err">Serverga ulanib bo'lmadi. Internet borligini va manzil to'g'ri yozilganini tekshiring. Server telefonda bo'lsa, u yoqilganini va siz shu Wi-Fi yoki hotspotga ulanganingizni tekshiring.</div>
 
   <div class="card">
-    <h2>Server telefoniga ulanish</h2>
-    <p class="note">Xodimlar umumiy bazada ishlaydi. Server telefonida Termux'da ko'rsatilgan manzilni yozing. Server shu telefonning o'zida bo'lsa: 127.0.0.1:8080</p>
+    <h2>Serverga ulanish</h2>
+    <p class="note">Xodimlar umumiy bazada ishlaydi. Internetdagi server bo'lsa, uning manzilini yozing (masalan 1-2-3-4.sslip.io). Server telefonda bo'lsa, Termux'da ko'rsatilgan manzilni yozing. Server shu telefonning o'zida bo'lsa: 127.0.0.1:8080</p>
     <label for="addr">Server manzili</label>
     <input id="addr" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="192.168.43.1:8080">
     <button class="pri" id="go" type="button">Ulanish</button>
@@ -58,6 +58,11 @@
   document.getElementById('go').onclick = function () {
     var v = addr.value.trim();
     if (!v) { addr.focus(); return; }
+    /* manzil nom bilan yozilsa (masalan 1-2-3-4.sslip.io), internetdagi server: https bilan ulanamiz */
+    if (!/^[a-z]+:\/\//i.test(v)) {
+      var host = v.split(/[\/:]/)[0];
+      if (/[a-z]/i.test(host) && !/^localhost$/i.test(host) && !/\.local$/i.test(host)) v = 'https://' + v;
+    }
     if (B) B.useServer(v);
   };
   addr.onkeydown = function (e) { if (e.key === 'Enter') document.getElementById('go').click(); };

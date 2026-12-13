@@ -7,15 +7,16 @@
 #
 # Nima qiladi:
 #   - Node.js 24 va Caddy (avtomatik HTTPS) o'rnatadi
-#   - kassa serverini /opt/zapravka ga qo'yadi, ma'lumotlar /var/lib/zapravka/data da turadi
+#   - kassa serverini va ilova sahifasini (index.html) /opt/zapravka ga qo'yadi, ma'lumotlar /var/lib/zapravka/data da turadi
 #   - serverni tizim xizmati qiladi: mashina qayta yonsa ham o'zi ishga tushadi
 #   - 80 va 443 portlarni mashinaning ichki to'sig'ida (iptables) ochadi
 #   - https://<IP-manzil>.sslip.io manzilini sozlaydi
-# Qayta ishga tushirsangiz, server faylini yangilaydi, ma'lumotlarga tegmaydi.
+# Qayta ishga tushirsangiz, server va ilova fayllarini yangilaydi, ma'lumotlarga tegmaydi.
 # O'z domeningiz bo'lsa: sudo DOMAIN=kassa.misol.uz bash zs.sh
 
 set -euo pipefail
 RAW="https://raw.githubusercontent.com/sherzod7891/Zapravka/main/server"
+RAW_APP="https://raw.githubusercontent.com/sherzod7891/Zapravka/main/app/src/main/assets/index.html"
 APP_DIR=/opt/zapravka
 DATA_DIR=/var/lib/zapravka/data
 PORT=8080
@@ -60,7 +61,7 @@ if ! command -v caddy >/dev/null; then
   apt-get install -y -q caddy
 fi
 
-say "Kassa serveri fayli"
+say "Kassa serveri va ilova fayllari"
 id zapravka >/dev/null 2>&1 || useradd --system --home /var/lib/zapravka --shell /usr/sbin/nologin zapravka
 mkdir -p "$APP_DIR" "$DATA_DIR"
 chown -R zapravka:zapravka /var/lib/zapravka
@@ -69,6 +70,10 @@ curl -fsSL "$RAW/zapravka-server.js" -o "$APP_DIR/zapravka-server.js.new"
 "$NODE" --check "$APP_DIR/zapravka-server.js.new" || die "Yuklangan server fayli buzuq"
 mv "$APP_DIR/zapravka-server.js.new" "$APP_DIR/zapravka-server.js"
 chmod 644 "$APP_DIR/zapravka-server.js"
+curl -fsSL "$RAW_APP" -o "$APP_DIR/index.html.new"
+grep -q '</head>' "$APP_DIR/index.html.new" || die "Yuklangan ilova fayli buzuq"
+mv "$APP_DIR/index.html.new" "$APP_DIR/index.html"
+chmod 644 "$APP_DIR/index.html"
 
 cat > /etc/systemd/system/zapravka.service <<EOF
 [Unit]
@@ -112,6 +117,12 @@ if [ -z "${DOMAIN:-}" ]; then
   DOMAIN="${ip//./-}.sslip.io"
 fi
 
+# boshqa serverlar (masalan zapravkadagi telefonlar) shu manzil orqali ulanadi
+mkdir -p /etc/systemd/system/zapravka.service.d
+printf '[Service]\nEnvironment=ZAPRAVKA_URL=https://%s\n' "$DOMAIN" > /etc/systemd/system/zapravka.service.d/url.conf
+systemctl daemon-reload
+systemctl restart zapravka
+
 say "Caddy: https://$DOMAIN"
 cat > /etc/caddy/Caddyfile <<EOF
 $DOMAIN {
@@ -144,4 +155,5 @@ if [ -f "$DATA_DIR/sozlash-kodi.txt" ]; then
 fi
 echo
 echo "  Server holati: sudo systemctl status zapravka"
+echo "  Yangilash:     shu skriptni qayta ishga tushiring (ma'lumotlar saqlanib qoladi)"
 echo

@@ -21,8 +21,17 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Zapravka kassasi: dasturni telefonda ilova sifatida ochadi.
@@ -37,6 +46,9 @@ public class MainActivity extends Activity {
     SharedPreferences prefs;
     ValueCallback<Uri[]> pendingFile;
     volatile String current = "";
+    /** boshqa serverga o'tganda sahifa olib o'tadigan narsalar (kirish kaliti, yuborilmagan yozuvlar) */
+    volatile String stash = "";
+    volatile boolean switching;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -74,7 +86,9 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame() && !current.startsWith(START)) showStart(true);
+                if (!request.isForMainFrame() || current.startsWith(START)) return;
+                // server ochilmadi: ro'yxatdagi boshqa serverni sinab ko'ramiz
+                if (!switchServer(null, () -> showStart(true))) showStart(true);
             }
         });
 
@@ -130,6 +144,70 @@ public class MainActivity extends Activity {
             // ochadigan ilova yo'q
         }
         return true;
+    }
+
+    /** Tizimdagi boshqa serverlar (oxirgi ulangan server bergan ro'yxat). */
+    List<String> servers() {
+        List<String> out = new ArrayList<>();
+        for (String x : prefs.getString("servers", "").split("\n")) {
+            String u = normalize(x);
+            if (u != null && !out.contains(u)) out.add(u);
+        }
+        return out;
+    }
+
+    /** Javob beradigan boshqa serverni topib, o'shanga o'tadi. Qidiruv boshlansa true. */
+    boolean switchServer(final String carry, final Runnable none) {
+        if (switching || !prefs.getString("mode", "").equals("server")) return false;
+        final String now = normalize(prefs.getString("server", ""));
+        final List<String> cand = servers();
+        cand.remove(now);
+        if (cand.isEmpty()) return false;
+        switching = true;
+        new Thread(() -> {
+            String found = null;
+            for (String u : cand) if (healthy(u)) { found = u; break; }
+            final String f = found;
+            runOnUiThread(() -> {
+                switching = false;
+                if (f == null) { if (none != null) none.run(); return; }
+                stash = carry == null ? "" : carry;
+                prefs.edit().putString("server", f).apply();
+                web.clearHistory();
+                web.loadUrl(f);
+                android.widget.Toast.makeText(this, "Server javob bermadi. " + Uri.parse(f).getHost() + " serveriga o'tildi", android.widget.Toast.LENGTH_LONG).show();
+            });
+        }, "failover").start();
+        return true;
+    }
+
+    static boolean healthy(String base) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(base + "api/health").openConnection();
+            c.setConnectTimeout(4000);
+            c.setReadTimeout(4000);
+            c.setUseCaches(false);
+            if (c.getResponseCode() != 200) return false;
+            try (InputStream in = c.getInputStream()) {
+                ByteArrayOutputStream o = new ByteArrayOutputStream();
+                byte[] b = new byte[4096];
+                int k;
+                while ((k = in.read(b)) > 0 && o.size() < 65536) o.write(b, 0, k);
+                return new JSONObject(new String(o.toByteArray(), StandardCharsets.UTF_8)).optBoolean("ok", false);
+            }
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /** Sahifa hozir ulangan serverdanmi (faqat o'sha server ro'yxat bera oladi). */
+    boolean onServerPage() {
+        String sv = normalize(prefs.getString("server", ""));
+        String cur = normalize(current);
+        return sv != null && sv.equals(cur);
     }
 
     void showStart(boolean failed) {
@@ -200,6 +278,48 @@ public class MainActivity extends Activity {
                 prefs.edit().putString("mode", "local").apply();
                 web.loadUrl(LOCAL);
             });
+        }
+
+        /** Server bergan boshqa serverlar ro'yxatini eslab qoladi. */
+        @JavascriptInterface
+        public void setServers(final String json) {
+            runOnUiThread(() -> {
+                if (!onServerPage()) return;
+                try {
+                    JSONArray a = new JSONArray(json);
+                    StringBuilder b = new StringBuilder();
+                    for (int i = 0; i < a.length() && i < 30; i++) {
+                        String u = normalize(a.optString(i));
+                        if (u != null) b.append(u).append('\n');
+                    }
+                    prefs.edit().putString("servers", b.toString()).apply();
+                } catch (Exception e) {
+                    // ro'yxat noto'g'ri
+                }
+            });
+        }
+
+        /** Server javob bermayapti: boshqasini topib o'tadi va sahifa bergan narsalarni yangi sahifaga uzatadi. */
+        @JavascriptInterface
+        public String failover(final String carry) {
+            final String c = carry == null || carry.length() > 5_000_000 ? "" : carry;
+            final boolean[] started = {false};
+            final Object lock = new Object();
+            runOnUiThread(() -> {
+                boolean s = onServerPage() && switchServer(c, null);
+                synchronized (lock) { started[0] = s; lock.notifyAll(); }
+            });
+            synchronized (lock) { try { lock.wait(1500); } catch (InterruptedException e) { /* */ } }
+            return started[0] ? "ok" : "none";
+        }
+
+        /** Yangi server sahifasi oldingi serverdan olib o'tilgan narsalarni bir marta oladi. */
+        @JavascriptInterface
+        public String takeStash() {
+            if (!onServerPage()) return "";
+            String s = stash;
+            stash = "";
+            return s;
         }
 
         @JavascriptInterface
