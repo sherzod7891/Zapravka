@@ -125,6 +125,30 @@ nav a.on svg{color:var(--acc)}
 .tkstrip .tkr:first-of-type{border-top:0}
 .tkstrip .tkr.low b{color:var(--acc)}
 .tkset{margin:-2px 0 14px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+:root{--s1:light-dark(#257de0,#338ced);--s2:light-dark(#f47230,#e76624);--s3:light-dark(#00b894,#00a888);--s4:light-dark(#f2a600,#d28e05);--s5:light-dark(#ee7fac,#e24d8b);--s6:light-dark(#008a17,#0aac23);--s7:light-dark(#6a4ce2,#9887ef);--s8:light-dark(#ec4647,#eb6263)}
+.gsvg{display:block;width:100%;height:auto;overflow:visible;touch-action:pan-y}
+.gsvg .gl{stroke:var(--line);stroke-width:1}
+.gsvg .ax{fill:var(--mut);font:12px Inter,system-ui,sans-serif}
+.gsvg .ax.cur{fill:var(--ink);font-weight:600}
+.gsvg .tv{fill:var(--ink);font:600 12px Inter,system-ui,sans-serif}
+.gsvg .avg{stroke:var(--ink);stroke-width:1.5;stroke-dasharray:5 4;opacity:.7}
+.gsvg .hit{fill:var(--ink);fill-opacity:0;cursor:pointer}
+.gsvg .hit.on{fill-opacity:.08}
+.gro2{margin:0 0 8px;font-size:14px;color:var(--mut);min-height:21px}
+.gu{margin:0 0 2px;font-size:12px;color:var(--mut)}
+.gro2.sel{color:var(--ink);font-weight:600}
+.gleg{display:flex;align-items:center;gap:8px;margin:6px 0 0}
+.dash{display:inline-block;width:18px;border-top:2px dashed var(--ink);opacity:.7}
+.gleg2{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:14px;margin-bottom:8px}
+.gleg2 span{display:inline-flex;align-items:center;gap:6px}
+.gleg2 i,.sw{display:inline-block;width:12px;height:12px;border-radius:3px;flex:none}
+.sw{margin-right:6px;vertical-align:-1px}
+.seg{display:inline-flex;background:var(--soft);border-radius:12px;padding:3px;gap:3px}
+.seg button{min-height:38px;padding:6px 14px;background:transparent;color:var(--ink);font-size:15px;border-radius:10px}
+.seg button[aria-pressed=true]{background:var(--card);box-shadow:0 1px 2px rgba(0,0,0,.15)}
+.gtab{margin-top:22px}
+.gtab summary{cursor:pointer;font-weight:600;min-height:30px}
+.gtab table{margin-top:12px}
 @media(max-width:420px){.figs b{font-size:16px}.row3 input{padding:10px 8px}.srow{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 46px}.srow .w2{grid-column:span 2}}
 @media(prefers-reduced-motion:no-preference){button{transition:transform .08s}button:active{transform:scale(.98)}}
 </style>
@@ -303,18 +327,19 @@ const pinOk = p => /^\d{4,8}$/.test(p);
 const ROLES = { admin: 'Tizim admini', director: 'Direktor', manager: 'Menejer', accountant: 'Buxgalter', operator: 'Operator' };
 const ROLE_VIEWS = {
   operator: ['ochish', 'yopish', 'tarix'],
-  director: ['hisobot', 'tarix'],
-  manager: ['narx', 'kirim', 'qarz', 'hisobot', 'tarix'],
+  director: ['hisobot', 'grafik', 'tarix'],
+  manager: ['narx', 'kirim', 'qarz', 'hisobot', 'grafik', 'tarix'],
   accountant: ['buxgalter'],
-  admin: ['users', 'ochish', 'yopish', 'tarix', 'hisobot', 'narx', 'kirim', 'qarz', 'buxgalter', 'sozlamalar']
+  admin: ['users', 'ochish', 'yopish', 'tarix', 'hisobot', 'grafik', 'narx', 'kirim', 'qarz', 'buxgalter', 'sozlamalar']
 };
-const VIEW_NAMES = { ochish: 'Smena ochish', yopish: 'Smena yopish', tarix: 'Tarix', hisobot: 'Hisobot', narx: 'Narxlar', kirim: 'Kirim', qarz: 'Qarzlar', buxgalter: 'Buxgalteriya', users: 'Xodimlar', sozlamalar: 'Sozlamalar' };
+const VIEW_NAMES = { ochish: 'Smena ochish', yopish: 'Smena yopish', tarix: 'Tarix', hisobot: 'Hisobot', grafik: 'Grafik', narx: 'Narxlar', kirim: 'Kirim', qarz: 'Qarzlar', buxgalter: 'Buxgalteriya', users: 'Xodimlar', sozlamalar: 'Sozlamalar' };
 const ic = p => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + p + '</svg>';
 const ICONS = {
   ochish: ic('<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>'),
   yopish: ic('<path d="M4 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16"/><path d="M3 21h12"/><path d="M6 8h6"/><path d="M14 10h2a2 2 0 0 1 2 2v4a1.5 1.5 0 0 0 3 0V8l-3-3"/>'),
   tarix: ic('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
   hisobot: ic('<path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H2"/>'),
+  grafik: ic('<path d="M3 3v18h18"/><path d="m7 15 4-5 3 3 5-7"/>'),
   narx: ic('<path d="M20 12 12 20l-8-8V4h8z"/><circle cx="8" cy="8" r="1.5"/>'),
   kirim: ic('<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/><path d="M12 11v6M9 14h6"/>'),
   qarz: ic('<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/>'),
@@ -806,7 +831,7 @@ function renderTop(u, views) {
 }
 function render() {
   const app = $('#app');
-  app.onclick = app.oninput = app.onchange = null;
+  app.onclick = app.oninput = app.onchange = app.onpointerover = null;
   const u = me();
   if (!u) {
     renderTop(null);
@@ -833,6 +858,7 @@ function render() {
     else { app.innerHTML = histHtml(); bindHist(); }
   }
   else if (view === 'hisobot') { app.innerHTML = repHtml(); bindRep(); }
+  else if (view === 'grafik') { app.innerHTML = grafikHtml(); bindGrafik(); }
   else if (view === 'narx') { app.innerHTML = narxHtml(); bindNarx(); }
   else if (view === 'kirim') { app.innerHTML = kirimHtml(); bindKirim(); }
   else if (view === 'qarz') { app.innerHTML = qarzHtml(); }
@@ -1176,6 +1202,172 @@ function bindRep() {
   if ($('#rCopy')) $('#rCopy').onclick = () => copy(monthText(repMonth), 'Oy hisoboti');
   if ($('#rCsv')) $('#rCsv').onclick = () => saveFile('zapravka-' + repMonth + '.csv', monthCsv(repMonth));
 }
+
+/* Grafik tahlil (internetsiz, oddiy SVG) */
+let grMonth = today().slice(0, 7), grUnit = 'l', grResizeT;
+const OY3 = ['Yan', 'Fev', 'Mar', 'Apr', 'May', 'Iyn', 'Iyl', 'Avg', 'Sen', 'Okt', 'Noy', 'Dek'];
+const FUEL_ORDER = ['AI92', 'AI95', 'DIZEL', 'PROPAN'];
+const fnorm = k => String(k).toUpperCase().replace(/[^A-Z0-9]/g, '');
+function fuelSlots(names) {
+  const m = {}, rest = [];
+  names.forEach(k => { const i = FUEL_ORDER.indexOf(fnorm(k)); if (i >= 0) m[k] = i + 1; else rest.push(k); });
+  rest.sort().forEach((k, i) => m[k] = 5 + i <= 8 ? 5 + i : 0);
+  return m;
+}
+const fuelSort = (a, b, sl) => (sl[a] || 99) - (sl[b] || 99) || a.localeCompare(b);
+const fcol = s => s ? 'var(--s' + s + ')' : 'var(--mut)';
+function short(v, money) {
+  const a = Math.abs(v);
+  if (a >= 1e9) return fmt(v / 1e9, 1) + ' mlrd';
+  if (a >= 1e6) return fmt(v / 1e6, a >= 1e8 ? 0 : 1) + ' mln';
+  if (a >= 1e4) return fmt(v / 1e3, 0) + ' ming';
+  return fmt(v, money ? 0 : 1);
+}
+function niceMax(v) {
+  if (!(v > 0)) return { max: 1, step: 1 };
+  const raw = v / 3, p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(x => x * p).find(x => x >= raw);
+  return { max: Math.ceil(v / step) * step, step };
+}
+function scaleOf(max, money) {
+  if (money) return max >= 1e6 ? { div: 1e6, u: 'mln so\'m' } : max >= 1e4 ? { div: 1e3, u: 'ming so\'m' } : { div: 1, u: 'so\'m' };
+  return max >= 1e4 ? { div: 1e3, u: 'ming litr' } : { div: 1, u: 'litr' };
+}
+function yAxis(top, sc, yy, W, R) {
+  const dec = top.step / sc.div < 1 ? 1 : 0, labs = [];
+  for (let v = 0; v <= top.max + top.step / 2; v += top.step) labs.push({ v, t: v ? fmt(v / sc.div, dec) : '0' });
+  const L = 10 + 7.2 * Math.max(...labs.map(x => x.t.length));
+  return { L, g: labs.map(x => '<line class="gl" x1="' + L.toFixed(1) + '" x2="' + (W - R) + '" y1="' + yy(x.v).toFixed(1) + '" y2="' + yy(x.v).toFixed(1) + '"/><text class="ax" x="' + (L - 6).toFixed(1) + '" y="' + (yy(x.v) + 4).toFixed(1) + '" text-anchor="end">' + esc(x.t) + '</text>').join('') };
+}
+const grW = () => Math.max(260, Math.min(innerWidth || 360, 760) - 66);
+function grDays(ym) {
+  const [y, m] = ym.split('-').map(Number), n = new Date(y, m, 0).getDate();
+  const days = Array.from({ length: n }, (_, i) => ({ d: i + 1, date: ym + '-' + pad(i + 1), sales: 0, exp: 0, l: 0, rep: 0, n: 0 }));
+  shifts().forEach(s => {
+    if (!(s.date || '').startsWith(ym)) return;
+    const x = days[+s.date.slice(8, 10) - 1]; if (!x) return;
+    const c = calc(s); x.sales += c.sales; x.exp += c.exp; x.l += c.litres; x.rep += c.repPaid; x.n++;
+  });
+  return days;
+}
+function grFuelMonth(ym) {
+  const f = {}; let sales = 0;
+  shifts().forEach(s => {
+    if (!(s.date || '').startsWith(ym)) return;
+    const c = calc(s); sales += c.sales;
+    c.groups.forEach(g => { const x = f[g.k] = f[g.k] || { l: 0, amt: 0, unit: g.unit }; x.l += g.l; x.amt += g.amt; });
+  });
+  Object.keys(f).forEach(k => { if (!f[k].l && !f[k].amt) delete f[k]; });
+  return { f, sales };
+}
+const barPath = (x, y, w, h, r) => { r = Math.max(0, Math.min(r, w / 2, h)); return 'M' + x + ',' + (y + h) + 'V' + (y + r) + 'Q' + x + ',' + y + ' ' + (x + r) + ',' + y + 'H' + (x + w - r) + 'Q' + (x + w) + ',' + y + ' ' + (x + w) + ',' + (y + r) + 'V' + (y + h) + 'Z'; };
+const tipAttr = t => ' data-tip="' + esc(t) + '"';
+/* bitta qatorli kunlik ustunlar */
+function dayChart(days, key, color, money, title) {
+  const W = grW(), H = 190, R = 6, T = 8, B = 26, ph = H - T - B;
+  const vals = days.map(x => x[key]), top = niceMax(Math.max(...vals)), sc = scaleOf(top.max, money);
+  const yy = v => T + ph - v / top.max * ph;
+  const ax = yAxis(top, sc, yy, W, R), L = ax.L, pw = W - L - R, g = ax.g;
+  const slot = pw / days.length, bw = Math.max(2, slot - 2);
+  const on = days.filter(x => x.n), avg = on.length ? on.reduce((a, x) => a + x[key], 0) / on.length : 0;
+  let bars = '', hits = '', xl = '';
+  days.forEach((x, i) => {
+    const v = x[key], bx = L + i * slot + (slot - bw) / 2;
+    if (v > 0) { const h = Math.max(1.5, v / top.max * ph); bars += '<path fill="' + color + '" d="' + barPath(+bx.toFixed(1), +(T + ph - h).toFixed(1), +bw.toFixed(1), +h.toFixed(1), 4) + '"/>'; }
+    const tip = dmy(x.date) + ': ' + (x.n ? (money ? som(v) : l2(v) + ' l') : 'smena yo\'q');
+    hits += '<rect class="hit" x="' + (L + i * slot).toFixed(1) + '" y="' + T + '" width="' + slot.toFixed(1) + '" height="' + ph + '"' + tipAttr(tip) + '/>';
+    if (x.d === 1 || x.d % 5 === 0) xl += '<text class="ax" x="' + (L + i * slot + slot / 2).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle">' + x.d + '</text>';
+  });
+  const al = avg > 0 ? '<line class="avg" x1="' + L + '" x2="' + (W - R) + '" y1="' + yy(avg).toFixed(1) + '" y2="' + yy(avg).toFixed(1) + '"/>' : '';
+  const best = on.slice().sort((a, b) => b[key] - a[key])[0];
+  const def = best ? 'Eng yuqori: ' + dmy(best.date) + ', ' + (money ? som(best[key]) : l2(best[key]) + ' l') + (on.length > 1 ? '. O\'rtacha: ' + (money ? som(avg) : l2(avg) + ' l') : '') : '';
+  return '<div class="gch"><p class="gro2" data-def="' + esc(def) + '">' + esc(def) + '</p><p class="gu">' + esc(sc.u) + '</p><svg class="gsvg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="' + esc(title + '. ' + def) + '">' + g + bars + al + xl + hits + '</svg>' +
+    (al ? '<p class="note gleg"><i class="dash"></i>o\'rtacha (smena bo\'lgan kunlar)</p>' : '') + '</div>';
+}
+/* oylar bo'yicha yoqilg'i (ustma-ust ustunlar) */
+function fuelMonthsChart(months, sl, names) {
+  const W = grW(), H = 210, R = 6, T = 20, B = 26, ph = H - T - B, money = grUnit === 'som';
+  const tot = months.map(m => names.reduce((a, k) => a + ((m.f[k] || {})[money ? 'amt' : 'l'] || 0), 0));
+  const top = niceMax(Math.max(...tot) * 1.04), sc = scaleOf(top.max, money), yy = v => T + ph - v / top.max * ph;
+  const ax = yAxis(top, sc, yy, W, R), L = ax.L, pw = W - L - R, g = ax.g;
+  const slot = pw / months.length, bw = Math.min(46, slot * .58);
+  let segs = '', hits = '', lb = '';
+  months.forEach((m, i) => {
+    const bx = L + i * slot + (slot - bw) / 2;
+    let acc = 0;
+    const parts = names.filter(k => ((m.f[k] || {})[money ? 'amt' : 'l'] || 0) > 0);
+    parts.forEach((k, j) => {
+      const v = m.f[k][money ? 'amt' : 'l'], y0 = yy(acc), y1 = yy(acc + v); acc += v;
+      const h = Math.max(1, y0 - y1 - (j ? 2 : 0));
+      segs += j === parts.length - 1 ? '<path fill="' + fcol(sl[k]) + '" d="' + barPath(+bx.toFixed(1), +(y0 - (j ? 2 : 0) - h).toFixed(1), +bw.toFixed(1), +h.toFixed(1), 4) + '"/>' : '<rect fill="' + fcol(sl[k]) + '" x="' + bx.toFixed(1) + '" y="' + (y0 - (j ? 2 : 0) - h).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '"/>';
+    });
+    if (tot[i] > 0) lb += '<text class="tv" x="' + (bx + bw / 2).toFixed(1) + '" y="' + (yy(tot[i]) - 6).toFixed(1) + '" text-anchor="middle">' + esc(fmt(tot[i] / sc.div, tot[i] / sc.div < 100 ? 1 : 0)) + '</text>';
+    const tip = monthName(m.ym) + ': ' + (parts.length ? parts.map(k => k + ' ' + (money ? short(m.f[k].amt, true) : l2(m.f[k].l) + ' ' + (m.f[k].unit || 'l'))).join(', ') : 'savdo yo\'q');
+    hits += '<rect class="hit" x="' + (L + i * slot).toFixed(1) + '" y="' + T + '" width="' + slot.toFixed(1) + '" height="' + ph + '"' + tipAttr(tip) + '/>';
+    lb += '<text class="ax' + (m.ym === grMonth ? ' cur' : '') + '" x="' + (L + i * slot + slot / 2).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle">' + OY3[+m.ym.slice(5) - 1] + '</text>';
+  });
+  const def = 'Ustunni bosing, oy bo\'yicha yoqilg\'ilar chiqadi.';
+  return '<div class="gch"><div class="gleg2">' + names.map(k => '<span><i style="background:' + fcol(sl[k]) + '"></i>' + esc(k) + '</span>').join('') + '</div>' +
+    '<p class="gro2" data-def="' + esc(def) + '">' + esc(def) + '</p><p class="gu">' + esc(sc.u) + '</p><svg class="gsvg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="Oxirgi ' + months.length + ' oyda yoqilg\'i sotuvi">' + g + segs + lb + hits + '</svg></div>';
+}
+function grafikHtml() {
+  const ym = grMonth, days = grDays(ym), cur = grFuelMonth(ym);
+  const [y, m] = ym.split('-').map(Number);
+  const months = [];
+  for (let i = 5; i >= 0; i--) { const d = new Date(y, m - 1 - i, 1), k = d.getFullYear() + '-' + pad(d.getMonth() + 1); months.push({ ym: k, ...grFuelMonth(k) }); }
+  const names = [...new Set(months.flatMap(x => Object.keys(x.f)))];
+  const sl = fuelSlots(names); names.sort((a, b) => fuelSort(a, b, sl));
+  const sales = days.reduce((a, x) => a + x.sales, 0), exp = days.reduce((a, x) => a + x.exp, 0), rep = days.reduce((a, x) => a + x.rep, 0);
+  const nDays = days.filter(x => x.n).length;
+  const isNow = ym === today().slice(0, 7), upTo = isNow ? +today().slice(8) : 31;
+  const prevDays = grDays(months[4].ym).filter(x => x.d <= upTo), prev = prevDays.reduce((a, x) => a + x.sales, 0);
+  const ch = prev > 0 && nDays ? Math.round((sales - prev) / prev * 100) : null;
+  const pm = monthName(months[4].ym).split(' ')[0];
+  const rank = Object.entries(cur.f).map(([k, f]) => ({ k, ...f })).sort((a, b) => b.l - a.l);
+  const lead = rank[0];
+  const head = '<section class="hero"><div class="meta"><label style="color:inherit;flex-direction:row;align-items:center;gap:10px">Oy<input type="month" id="gm" value="' + esc(ym) + '" style="background:transparent;color:inherit;border-color:rgba(223,241,247,.35);width:auto"></label></div>' +
+    '<span class="lbl">' + esc(monthName(ym)) + ' tushumi</span><b class="big">' + esc(som(sales)) + '</b>' +
+    (ch != null ? '<p>' + esc(isNow ? pm + 'ning 1-' + upTo + ' kunlariga nisbatan ' : pm + 'ga nisbatan ') + (ch > 0 ? '+' : '') + ch + '%.</p>' : '') +
+    '<div class="figs"><div><span>Xarajat</span><b>' + esc(short(exp, true)) + '</b></div><div><span>Kunlik o\'rtacha</span><b>' + esc(nDays ? short(sales / nDays, true) : '0') + '</b></div><div><span>Eng ko\'p sotildi</span><b>' + esc(lead ? lead.k : '-') + '</b></div></div></section>';
+  if (!nDays && !names.length) return head + '<div class="card empty" style="margin-top:14px">Bu oyda va oldingi 5 oyda smena yo\'q. Smenalar yopilgach grafiklar shu yerda chiqadi.</div>';
+  const share = rank.length ? (() => {
+    const totL = rank.reduce((a, r) => a + r.l, 0) || 1, max = Math.max(1, ...rank.map(r => r.l));
+    return '<div class="bars">' + rank.map(r => '<div class="bar"><div class="t"><span><i class="sw" style="background:' + fcol(sl[r.k]) + '"></i>' + esc(r.k) + '</span><b>' + esc(l2(r.l) + ' ' + (r.unit || 'l') + ' · ' + Math.round(r.l / totL * 100) + '%') + '</b></div><div class="tr"><div class="f" style="background:' + fcol(sl[r.k]) + ';width:' + Math.max(0, r.l / max * 100).toFixed(1) + '%"></div></div></div>').join('') + '</div><p class="note">Summa bo\'yicha: ' + esc(rank.slice().sort((a, b) => b.amt - a.amt).map(r => r.k + ' ' + som(r.amt)).join(', ')) + '.</p>';
+  })() : '<p class="note">Bu oyda yoqilg\'i sotilmagan.</p>';
+  const notes = [];
+  if (rep) notes.push('Qaytgan qarz (' + som(rep) + ') tushumga qo\'shilmagan, u naqd kassaga alohida kiradi.');
+  return head +
+    '<h2>Kunlik tushum</h2><div class="card">' + (nDays ? dayChart(days, 'sales', 'var(--s1)', true, 'Kunlik tushum') : '<p class="note">Bu oyda smena yo\'q.</p>') + (notes.length ? '<p class="note">' + esc(notes.join(' ')) + '</p>' : '') + '</div>' +
+    '<h2>Kunlik xarajat</h2><div class="card">' + (exp ? dayChart(days, 'exp', 'var(--s2)', true, 'Kunlik xarajat') : '<p class="note">Bu oyda smenalarda xarajat yozilmagan.</p>') + '</div>' +
+    '<h2>' + esc(monthName(ym)) + ': qaysi yoqilg\'i ko\'p sotildi</h2><div class="card">' + share + '</div>' +
+    '<div class="mh"><h2>Oylar bo\'yicha yoqilg\'i</h2><div class="seg" role="group" aria-label="O\'lchov"><button type="button" data-gu="l" aria-pressed="' + (grUnit === 'l') + '">Litr</button><button type="button" data-gu="som" aria-pressed="' + (grUnit === 'som') + '">So\'m</button></div></div>' +
+    '<div class="card">' + (names.length ? fuelMonthsChart(months, sl, names) : '<p class="note">Oxirgi 6 oyda savdo yo\'q.</p>') + '</div>' +
+    '<details class="card gtab"><summary>Jadval ko\'rinishi</summary>' +
+    '<table><thead><tr><th>Sana</th><th class="n">Tushum</th><th class="n">Xarajat</th><th class="n">Litr</th></tr></thead><tbody>' +
+    days.filter(x => x.n).map(x => '<tr><td>' + esc(dmy(x.date)) + '</td><td class="n">' + esc(fmt(x.sales)) + '</td><td class="n">' + esc(fmt(x.exp)) + '</td><td class="n">' + esc(l2(x.l)) + '</td></tr>').join('') +
+    '<tr><th>Jami</th><th class="n">' + esc(fmt(sales)) + '</th><th class="n">' + esc(fmt(exp)) + '</th><th class="n">' + esc(l2(days.reduce((a, x) => a + x.l, 0))) + '</th></tr></tbody></table>' +
+    (names.length ? '<div style="overflow-x:auto;margin-top:16px"><table><thead><tr><th>Oy</th>' + names.map(k => '<th class="n">' + esc(k) + '</th>').join('') + '</tr></thead><tbody>' +
+      months.map(x => '<tr><td>' + esc(OY3[+x.ym.slice(5) - 1] + ' ' + x.ym.slice(0, 4)) + '</td>' + names.map(k => '<td class="n">' + esc(x.f[k] ? (grUnit === 'som' ? fmt(x.f[k].amt) : l2(x.f[k].l)) : '-') + '</td>').join('') + '</tr>').join('') +
+      '</tbody></table></div><p class="note">' + (grUnit === 'som' ? 'Summalar so\'mda.' : 'Hajm litrda (qarzga berilgani ayrilgan, Hisobot bilan bir xil).') + '</p>' : '') +
+    '</details>';
+}
+function bindGrafik() {
+  const app = $('#app');
+  $('#gm').onchange = e => { if (e.target.value) { grMonth = e.target.value; render(); } };
+  const show = (el, on) => {
+    const ch = el.closest('.gch'); if (!ch) return;
+    ch.querySelectorAll('.hit.on').forEach(x => x.classList.remove('on'));
+    const p = ch.querySelector('.gro2');
+    if (on) { el.classList.add('on'); p.textContent = el.dataset.tip; p.classList.add('sel'); }
+    else { p.textContent = p.dataset.def; p.classList.remove('sel'); }
+  };
+  app.onclick = e => {
+    const b = e.target.closest('[data-gu]'); if (b) { grUnit = b.dataset.gu; render(); return; }
+    const h = e.target.closest('.hit'); if (h) show(h, true);
+  };
+  app.onpointerover = e => { const h = e.target.closest && e.target.closest('.hit'); if (h && e.pointerType === 'mouse') show(h, true); };
+}
+addEventListener('resize', () => { clearTimeout(grResizeT); grResizeT = setTimeout(() => { if (view === 'grafik' && me() && !isEditing()) render(); }, 250); });
 
 /* Narxlar (menejer) */
 function narxHtml() {
