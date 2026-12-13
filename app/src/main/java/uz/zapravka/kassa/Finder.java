@@ -49,11 +49,18 @@ final class Finder {
 
     private Finder() { }
 
+    /** Tizimning asosiy internet serveri: kassa birinchi ochilganda shunga o'zi ulanadi. */
+    static final String MAIN_SERVER = "https://id597.vps.doliyev.uz/";
+
     static Hit find(Context ctx, List<String> known, String exclude, String group, Progress pr) {
         Set<String> tried = new LinkedHashSet<>();
         if (exclude != null) tried.add(exclude);
         say(pr, "Eslab qolingan serverlar tekshirilmoqda…");
         Hit h = firstOk(known, tried, group, 3000);
+        if (h != null) return h;
+
+        say(pr, "Asosiy internet server tekshirilmoqda…");
+        h = firstOk(Collections.singletonList(MAIN_SERVER), tried, group, 6000);
         if (h != null) return h;
 
         say(pr, "Shu telefondagi server tekshirilmoqda…");

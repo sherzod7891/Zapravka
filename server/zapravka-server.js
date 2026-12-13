@@ -572,6 +572,33 @@ async function peerApi(req, res, p, m) {
     if (!/^[a-f0-9]{32,64}$/.test(nonce)) return send(res, 400, { error: 'So\'rov noto\'g\'ri' });
     return send(res, 200, { id: peer.id, name: peer.name, proto: PROTO, proof: hmac(peer.cluster, 'hello:' + nonce + ':' + peer.id) });
   }
+  /*
+   * Yangi bo'sh internet server (masalan Oracle) mavjud tizimga qo'shiladi.
+   * Telefon serverlar mobil internetda bo'lsa, ularga tashqaridan ulanib bo'lmaydi, shuning uchun bu yerda
+   * telefon (yoki boshqa server) o'zi internet serverga murojaat qiladi va uni sozlash kodi bilan o'z tizimiga oladi.
+   * Keyin hamma serverlar internet server orqali ma'lumot almashadi (ulanish doim telefon tomonidan boshlanadi).
+   */
+  if (m === 'POST' && p === 'peer/adopt') {
+    if (!PUBLIC) return send(res, 403, { error: 'Faqat internet server (ZAPRAVKA_PUBLIC=1) shu tarzda qo\'shiladi' });
+    const b = await readBody(req, 20000);
+    if (JOIN || peer.joined || usersAll().length || Object.keys(db.docs).length || Object.values(db.servers).some(e => e.id !== peer.id && e.status !== 'removed'))
+      return send(res, 409, { error: 'Bu server bo\'sh emas: unda allaqachon ma\'lumot yoki boshqa tizim bor' });
+    const ce = codeOk(req, b.code);
+    if (ce) return send(res, 403, { error: ce });
+    const id = String(b.id || ''), kh = String(b.keyHash || ''), cl = String(b.cluster || '');
+    if (!okId(id) || id === peer.id || !/^[a-f0-9]{64}$/.test(kh) || !/^[a-f0-9]{64}$/.test(cl)) return send(res, 400, { error: 'So\'rov noto\'g\'ri' });
+    const now = Date.now();
+    peer.cluster = cl; peer.joined = true; peer.synced = false; peer.blocked = false; peer.seeds = []; peer.seedIds = {}; peer.links = {};
+    savePeer();
+    db.servers = {};
+    db.servers[id] = { id, name: String(b.name || 'Server').trim().slice(0, 60) || 'Server', device: String(b.device || '').slice(0, 80), version: String(b.version || '').slice(0, 10),
+      keyHash: kh, urls: cleanUrls(b.urls), via: '', createdAt: now, updatedAt: now, status: 'active', stAt: now, lastSeen: now };
+    selfEntry();
+    saveDb();
+    setupDone();
+    console.log('  Bu server ' + db.servers[id].name + ' tizimiga internet server sifatida qo\'shildi. Ma\'lumotlar kutilmoqda…');
+    return send(res, 200, { status: 'active', id: peer.id, name: peer.name, keyHash, urls: myUrls(), proto: PROTO });
+  }
   /* yangi server token va kod bilan qo'shiladi */
   if (m === 'POST' && p === 'peer/join') {
     if (!peer.cluster || JOIN || (peer.joined && !peer.synced)) return send(res, 503, { error: 'Bu server hali tayyor emas. Boshqa server manzilini kiriting' });
@@ -615,6 +642,8 @@ async function peerApi(req, res, p, m) {
     mergeMeta(b);
     saveDb();
     if (n) console.log('  ' + e.name + ' serveridan ' + n + ' ta o\'zgarish olindi');
+    /* internet server sifatida qo'shilgan bo'lsa: birinchi to'liq ma'lumot kelgach tayyor */
+    if (peer.joined && !peer.synced && !b.more) { peer.synced = true; savePeer(); console.log('  ' + e.name + ' serveridan ma\'lumotlar olindi. Server ishga tayyor.'); }
     linkInfo[e.id] = { ...(linkInfo[e.id] || {}), inAt: Date.now() };
     const out = outChanges(Number(b.since) || 0);
     return send(res, 200, { status: 'active', id: peer.id, ...out, ...metaOut() });
@@ -668,7 +697,7 @@ async function syncWith(t) {
     try {
       for (let guard = 0; guard < 50; guard++) {
         const out = outChanges(L.out || 0);
-        const r = await call(url, 'peer/sync', { since: L.in || 0, docs: out.docs, ...metaOut() }, true);
+        const r = await call(url, 'peer/sync', { since: L.in || 0, docs: out.docs, more: out.more, ...metaOut() }, true);
         if (r.status === 403 && r.j.status === 'you-blocked') { setBlocked(true); LI.state = 'blocked'; return; }
         if (r.status !== 200) throw new Error(r.j.error || ('HTTP ' + r.status));
         const before = db.seq;
@@ -740,6 +769,26 @@ async function serversApi(req, res, p, m, me) {
     const list = Object.values(db.servers).filter(e => e.status !== 'removed').map(pubServer).sort((a, b) => (a.id === peer.id ? -1 : b.id === peer.id ? 1 : 0) || (a.createdAt || 0) - (b.createdAt || 0));
     const invites = Object.values(db.invites).filter(x => x.status === 'open').map(pubInvite).sort((a, b) => b.createdAt - a.createdAt);
     return send(res, 200, { self: peer.id, blocked: !!peer.blocked, list, invites });
+  }
+  /* admin bo'sh internet serverni (Oracle va h.k.) tizimga qo'shadi: shu server o'zi unga ulanadi */
+  if (m === 'POST' && p === 'servers/hub') {
+    if (peer.blocked || !peer.cluster) return send(res, 409, { error: 'Bu server hozir boshqa serverni qo\'sha olmaydi' });
+    const b = await readBody(req, 5000);
+    let raw = String(b.url || '').trim();
+    if (raw && !/^https?:\/\//i.test(raw)) raw = (/[a-z]/i.test(raw.split(/[\/:]/)[0]) ? 'https://' : 'http://') + raw;
+    const url = normUrl(raw);
+    if (!url) return send(res, 400, { error: 'Internet server manzilini to\'g\'ri yozing, masalan https://1-2-3-4.sslip.io' });
+    let r;
+    try { r = await call(url, 'peer/adopt', { code: String(b.code || '').trim(), cluster: peer.cluster, id: peer.id, keyHash, name: peer.name, device: DEVICE, version: VERSION, urls: myUrls() }); }
+    catch (e) { return send(res, 502, { error: 'Internet serverga ulanib bo\'lmadi: ' + url + '. Manzilni va server yoqilganini tekshiring.' }); }
+    if (r.status !== 200) return send(res, r.status >= 400 && r.status < 500 ? r.status : 502, { error: r.j.error || ('Internet server xatosi ' + r.status) });
+    if (!okId(r.j.id) || !/^[a-f0-9]{64}$/.test(String(r.j.keyHash || '')) || r.j.id === peer.id) return send(res, 502, { error: 'Internet server noto\'g\'ri javob berdi' });
+    const now = Date.now();
+    db.servers[r.j.id] = { id: r.j.id, name: String(r.j.name || '').trim().slice(0, 60) || 'Internet server', device: 'Internet server', version: '', keyHash: r.j.keyHash,
+      urls: cleanUrls([url, ...(Array.isArray(r.j.urls) ? r.j.urls : [])]), via: peer.id, createdAt: now, updatedAt: now, status: 'active', stAt: now, lastSeen: now };
+    saveDb();
+    console.log('  Admin ' + me.name + ' internet serverni qo\'shdi: ' + url);
+    return send(res, 200, { server: pubServer(db.servers[r.j.id]) });
   }
   if (m === 'POST' && p === 'servers/invite') {
     if (Object.values(db.invites).filter(x => x.status === 'open' && x.exp > Date.now()).length >= 10) return send(res, 429, { error: 'Ochiq tokenlar juda ko\'p. Keraksizlarini bekor qiling' });

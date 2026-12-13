@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# Zapravka serverini oddiy VPS'ga o'rnatish (root, sudo, systemd va Caddy shart emas).
+# HTTPS'ni xosting o'zi beradi va so'rovni shu mashinadagi portga uzatadi.
+#
+# Ishlatish (SSH orqali kirgach):
+#   curl -fsSL https://raw.githubusercontent.com/sherzod7891/Zapravka/main/server/vps-setup.sh -o vps.sh
+#   bash vps.sh 10597 https://id597.vps.doliyev.uz
+#
+# Keyin:
+#   ~/zapravka/holat.sh       server ishlayaptimi, sozlash kodi
+#   ~/zapravka/qayta.sh       qayta yoqish
+#   ~/zapravka/toxtat.sh      to'xtatish
+#   bash vps.sh ...           yangilash (ma'lumotlar qoladi)
+set -eu
+
+PORT="${1:-10597}"
+URL="${2:-}"
+BASE="${ZS_DIR:-$HOME/zapravka}"
+RAW="${ZS_RAW:-https://raw.githubusercontent.com/sherzod7891/Zapravka/main}"
+DATA="$BASE/data"
+LOGF="$BASE/server.log"
+
+die() { echo "XATO: $*" >&2; exit 1; }
+case "$PORT" in ''|*[!0-9]*) die "Port raqam bo'lishi kerak, masalan: bash vps.sh 10597 https://id597.vps.doliyev.uz" ;; esac
+case "$URL" in ''|https://*|http://*) ;; *) URL="https://$URL" ;; esac
+command -v curl >/dev/null || die "curl yo'q. Xosting yordamiga yozing."
+mkdir -p "$BASE/bin" "$DATA"
+cd "$BASE"
+
+# 1. Node.js (tizimda 18 yoki yangisi bo'lsa shuni oladi, bo'lmasa shu papkaga yuklaydi)
+NODE=""
+for c in "$BASE/node/bin/node" "$(command -v node 2>/dev/null || true)"; do
+  [ -n "$c" ] && [ -x "$c" ] || continue
+  v=$("$c" -v 2>/dev/null | sed 's/^v\([0-9]*\).*/\1/') || continue
+  if [ "${v:-0}" -ge 18 ]; then NODE="$c"; break; fi
+done
+if [ -z "$NODE" ]; then
+  case "$(uname -m)" in
+    x86_64|amd64) ARCH=x64 ;;
+    aarch64|arm64) ARCH=arm64 ;;
+    *) die "Bu protsessor turi ($(uname -m)) uchun Node.js topilmadi" ;;
+  esac
+  echo "Node.js yuklanmoqda ($ARCH)…"
+  D="https://nodejs.org/dist/latest-v22.x"
+  F=$(curl -fsSL "$D/SHASUMS256.txt" | grep " node-v[0-9.]*-linux-$ARCH.tar.gz\$" | head -1) || true
+  [ -n "$F" ] || die "Node.js ro'yxatini olib bo'lmadi (internetni tekshiring)"
+  SUM=${F%% *}; NAME=${F##* }
+  curl -fsSL "$D/$NAME" -o "$BASE/node.tar.gz"
+  echo "$SUM  $BASE/node.tar.gz" | sha256sum -c - >/dev/null || die "Node.js fayli buzilgan, qayta urinib ko'ring"
+  rm -rf "$BASE/node" && mkdir -p "$BASE/node"
+  tar xzf "$BASE/node.tar.gz" -C "$BASE/node" --strip-components=1
+  rm -f "$BASE/node.tar.gz"
+  NODE="$BASE/node/bin/node"
+fi
+echo "Node.js: $("$NODE" -v)"
+
+# 2. Server fayllari
+curl -fsSL "$RAW/server/zapravka-server.js" -o "$BASE/zapravka-server.new.js"
+"$NODE" --check "$BASE/zapravka-server.new.js" || die "Yuklangan server fayli buzuq"
+curl -fsSL "$RAW/app/src/main/assets/index.html" -o "$BASE/index.html.new"
+grep -q "</html>" "$BASE/index.html.new" || die "Yuklangan sahifa to'liq emas"
+mv "$BASE/zapravka-server.new.js" "$BASE/zapravka-server.js"
+mv "$BASE/index.html.new" "$BASE/index.html"
+
+# 3. Sozlamalar va boshqaruv skriptlari
+[ -f "$BASE/sozlama.sh" ] && . "$BASE/sozlama.sh" 2>/dev/null || true
+[ -n "$URL" ] || URL="${ZS_URL:-}"
+cat > "$BASE/sozlama.sh" <<EOF
+ZS_PORT='$PORT'
+ZS_URL='$URL'
+EOF
+
+cat > "$BASE/ishla.sh" <<EOF
+#!/usr/bin/env bash
+# Server to'xtab qolsa 5 soniyadan keyin o'zi qayta yoqiladi
+cd "$BASE"
+. "$BASE/sozlama.sh"
+export ZAPRAVKA_DATA="$DATA" ZAPRAVKA_APP="$BASE/index.html" ZAPRAVKA_PUBLIC=1 TRUST_PROXY=1 HOST=0.0.0.0
+[ -n "\$ZS_URL" ] && export ZAPRAVKA_URL="\$ZS_URL"
+while [ ! -f "$BASE/toxtatilgan" ]; do
+  "$NODE" "$BASE/zapravka-server.js" "\$ZS_PORT" >>"$LOGF" 2>&1 || true
+  [ -f "$BASE/toxtatilgan" ] && break
+  echo "\$(date '+%F %T') server to'xtadi, qayta yoqilmoqda" >>"$LOGF"
+  sleep 5
+done
+EOF
+
+cat > "$BASE/toxtat.sh" <<EOF
+#!/usr/bin/env bash
+touch "$BASE/toxtatilgan"
+[ -f "$BASE/pid" ] && kill -- -\$(cat "$BASE/pid") 2>/dev/null || kill \$(cat "$BASE/pid" 2>/dev/null) 2>/dev/null || true
+pkill -f "$BASE/zapravka-server.js" 2>/dev/null || true
+rm -f "$BASE/pid"
+echo "Server to'xtatildi"
+EOF
+
+cat > "$BASE/yoq.sh" <<EOF
+#!/usr/bin/env bash
+# Server yoqilmagan bo'lsa yoqadi (cron ham shuni har 5 daqiqada chaqiradi)
+rm -f "$BASE/toxtatilgan"
+if [ -f "$BASE/pid" ] && kill -0 \$(cat "$BASE/pid") 2>/dev/null; then exit 0; fi
+# log juda katta bo'lsa qisqartiriladi
+[ -f "$LOGF" ] && [ \$(wc -c <"$LOGF") -gt 5000000 ] && tail -n 2000 "$LOGF" >"$LOGF.1" && mv "$LOGF.1" "$LOGF"
+if command -v setsid >/dev/null; then setsid nohup bash "$BASE/ishla.sh" >/dev/null 2>&1 < /dev/null &
+else nohup bash "$BASE/ishla.sh" >/dev/null 2>&1 < /dev/null & fi
+echo \$! > "$BASE/pid"
+EOF
+
+cat > "$BASE/qayta.sh" <<EOF
+#!/usr/bin/env bash
+bash "$BASE/toxtat.sh" >/dev/null; sleep 2; bash "$BASE/yoq.sh"; sleep 3; bash "$BASE/holat.sh"
+EOF
+
+cat > "$BASE/holat.sh" <<EOF
+#!/usr/bin/env bash
+. "$BASE/sozlama.sh"
+if curl -fsS --max-time 5 "http://127.0.0.1:\$ZS_PORT/api/health" >/dev/null 2>&1; then echo "Server ishlayapti (port \$ZS_PORT)"; else echo "Server javob bermayapti. Oxirgi yozuvlar:"; tail -n 15 "$LOGF" 2>/dev/null; fi
+[ -n "\$ZS_URL" ] && echo "Manzil: \$ZS_URL"
+[ -f "$DATA/sozlash-kodi.txt" ] && echo "SOZLASH KODI: \$(cat "$DATA/sozlash-kodi.txt")"
+true
+EOF
+chmod +x "$BASE"/*.sh
+
+# 4. Avtomatik yoqish: cron bo'lsa mashina qayta yoqilganda va har 5 daqiqada tekshiradi
+if command -v crontab >/dev/null 2>&1; then
+  ( crontab -l 2>/dev/null | grep -v "$BASE/yoq.sh" ; echo "@reboot bash $BASE/yoq.sh"; echo "*/5 * * * * bash $BASE/yoq.sh" ) | crontab - 2>/dev/null \
+    && echo "Avtomatik yoqish sozlandi (cron)" || echo "DIQQAT: cron'ga yozib bo'lmadi. Mashina qayta yoqilsa: bash $BASE/yoq.sh"
+else
+  echo "DIQQAT: bu mashinada cron yo'q. Mashina qayta yoqilsa: bash $BASE/yoq.sh"
+fi
+
+# 5. Ishga tushirish (yangilashda eski jarayon almashtiriladi)
+bash "$BASE/toxtat.sh" >/dev/null 2>&1 || true
+sleep 1
+bash "$BASE/yoq.sh"
+ok=0
+for i in $(seq 1 30); do
+  if curl -fsS --max-time 3 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then ok=1; break; fi
+  sleep 1
+done
+echo
+echo "=============================================="
+if [ $ok = 1 ]; then echo "  Zapravka serveri ishlayapti (port $PORT)"; else echo "  Server yoqilmadi. Sababi:"; tail -n 20 "$LOGF" 2>/dev/null; fi
+[ -n "$URL" ] && echo "  Manzil: $URL"
+if [ -f "$DATA/sozlash-kodi.txt" ]; then
+  echo "  SOZLASH KODI: $(cat "$DATA/sozlash-kodi.txt")"
+  echo "  Bu kodni telefon serverdan \"Internet serverni ulash\" da yoki birinchi kirishda kiritasiz."
+fi
+echo "=============================================="

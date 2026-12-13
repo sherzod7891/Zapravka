@@ -1758,7 +1758,7 @@ function setHtml() {
       '<label style="flex-direction:row;align-items:center;gap:10px;color:var(--ink);font-size:15px"><input type="checkbox" id="tgAuto" style="width:22px;min-height:22px"> Smena yopilganda o\'zi yuborsin</label></div>' +
       '<p class="note" id="tgInfo">Yuklanmoqda…</p><div class="act" style="margin-top:10px"><button class="pri" id="tgSave">Saqlash</button><button class="sec" id="tgFind">Chat raqamini topish</button><button class="sec" id="tgTest">Sinov xabari</button></div></div>' +
       '<h2>Server manzili</h2><div class="card"><p style="margin:0 0 6px">Boshqa telefonlar brauzerda shu manzilni ochadi:</p><p style="margin:0" id="srvAddr"><b>…</b></p><p class="note" id="srvNote">Hamma telefonlar server telefoni bilan bitta Wi-Fi\'da yoki uning hotspotida bo\'lishi kerak. Ma\'lumot server telefonidagi bazada saqlanadi va har kuni o\'zi zaxiraga olinadi.</p></div>' +
-      (isRole('admin') ? '<h2>Serverlar</h2><div class="card"><p style="margin:0 0 10px">Bir nechta server (internetdagi server, zapravkadagi telefonlar) bitta tizimda ishlaydi va ma\'lumotni bir-biriga o\'zi yuboradi. Bittasi o\'chsa yoki internetdan uzilsa, kassa ilovasi boshqasiga o\'tadi. Yangi server faqat siz yaratgan token va kod bilan qo\'shiladi.</p><div class="act" style="margin:0 0 12px"><button class="pri" id="srvNew" type="button">Yangi server qo\'shish</button></div><div id="srvList" class="list"><p class="note">Yuklanmoqda…</p></div></div>' : '')
+      (isRole('admin') ? '<h2>Serverlar</h2><div class="card"><p style="margin:0 0 10px">Bir nechta server (internetdagi server, zapravkadagi telefonlar) bitta tizimda ishlaydi va ma\'lumotni bir-biriga o\'zi yuboradi. Bittasi o\'chsa yoki internetdan uzilsa, kassa ilovasi boshqasiga o\'tadi. Yangi server faqat siz yaratgan token va kod bilan qo\'shiladi.</p><div class="act" style="margin:0 0 12px"><button class="pri" id="srvNew" type="button">Yangi server qo\'shish</button><button class="sec" id="srvHub" type="button">Internet serverni ulash</button></div><div id="srvList" class="list"><p class="note">Yuklanmoqda…</p></div></div>' : '')
     : STANDALONE ?
       '<h2>Telegram bot</h2><div class="card"><p style="margin:0 0 10px">Smena yopilganda hisobot shu bot orqali Telegramga o\'zi ketadi. Token va chat raqami faqat shu telefonda saqlanadi va zaxira fayliga tushmaydi.</p>' +
       '<ol class="note" style="padding-left:20px;margin:0 0 12px"><li>Telegramda @BotFather ga /newbot yozib, bot oching va bergan tokenni nusxalang.</li><li>O\'z botingizga kirib /start bosing (yoki botni hisobot guruhiga qo\'shib, guruhga bitta xabar yozing).</li><li>Tokenni shu yerga joylab, "Chat raqamini topish" ni bosing.</li></ol>' +
@@ -1800,8 +1800,29 @@ async function srvInvite() {
   $('#invCopy').onclick = () => { try { navigator.clipboard.writeText(txt).then(() => toast('Nusxalandi'), () => showText('Token va kod', txt)); } catch (e) { showText('Token va kod', txt); } };
   $('#invClose').onclick = () => { m.hidden = true; m.innerHTML = ''; srvListLoad(); };
 }
+async function srvHubAdd() {
+  const v = srvHubAdd.v = { url: '', code: '' };
+  setTimeout(() => {
+    const u = $('#hubUrl'), c = $('#hubCode');
+    if (u) u.oninput = () => { v.url = u.value.trim(); };
+    if (c) c.oninput = () => { v.code = c.value.replace(/\D/g, ''); };
+  }, 0);
+  const ok = await ask('Internet serverni ulash', '<p>Internetdagi server (masalan Oracle) ulansa, kassalar mobil internetda ham, boshqa joydan ham ishlaydi. Telefon serverlar ma\'lumotni unga o\'zlari yuborib turadi.</p>' +
+    '<p class="note">Internet server yangi o\'rnatilgan va bo\'sh bo\'lishi kerak. Manzil va 8 xonali sozlash kodi o\'rnatish tugaganda ekranda chiqadi.</p>' +
+    '<label>Internet server manzili<input id="hubUrl" inputmode="url" autocapitalize="off" placeholder="https://1-2-3-4.sslip.io"></label>' +
+    '<label>Sozlash kodi<input id="hubCode" inputmode="numeric" maxlength="8" placeholder="8 xonali kod"></label>', 'Ulash');
+  if (!ok) return;
+  if (!v.url) { toast('Internet server manzilini yozing'); return; }
+  if (!/^\d{8}$/.test(v.code)) { toast('Sozlash kodi 8 ta raqamdan iborat'); return; }
+  toast('Ulanmoqda…');
+  try { await api('servers/hub', { method: 'POST', body: { url: v.url, code: v.code } }); }
+  catch (e) { toast(e.code === 'unavailable' ? srvDownMsg : e.message); return; }
+  toast('Internet server ulandi. Ma\'lumotlar unga yuborilmoqda');
+  srvListLoad();
+}
 async function srvListLoad() {
   const box = $('#srvList'); if (!box) return;
+  const hb = $('#srvHub'); if (hb) hb.onclick = () => srvHubAdd();
   const nb = $('#srvNew'); if (nb) nb.onclick = () => {
     srvInvite.last = '';
     setTimeout(() => { const i = $('#invName'); if (i) i.oninput = () => { srvInvite.last = i.value.trim(); }; }, 0);

@@ -66,9 +66,9 @@ id zapravka >/dev/null 2>&1 || useradd --system --home /var/lib/zapravka --shell
 mkdir -p "$APP_DIR" "$DATA_DIR"
 chown -R zapravka:zapravka /var/lib/zapravka
 chmod 700 /var/lib/zapravka "$DATA_DIR"
-curl -fsSL "$RAW/zapravka-server.js" -o "$APP_DIR/zapravka-server.js.new"
-"$NODE" --check "$APP_DIR/zapravka-server.js.new" || die "Yuklangan server fayli buzuq"
-mv "$APP_DIR/zapravka-server.js.new" "$APP_DIR/zapravka-server.js"
+curl -fsSL "$RAW/zapravka-server.js" -o "$APP_DIR/zapravka-server.new.js"
+"$NODE" --check "$APP_DIR/zapravka-server.new.js" || die "Yuklangan server fayli buzuq"
+mv "$APP_DIR/zapravka-server.new.js" "$APP_DIR/zapravka-server.js"
 chmod 644 "$APP_DIR/zapravka-server.js"
 curl -fsSL "$RAW_APP" -o "$APP_DIR/index.html.new"
 grep -q '</head>' "$APP_DIR/index.html.new" || die "Yuklangan ilova fayli buzuq"

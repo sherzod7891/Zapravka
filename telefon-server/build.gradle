@@ -11,8 +11,8 @@ android {
         applicationId 'uz.zapravka.server'
         minSdk 24
         targetSdk 34
-        versionCode 3
-        versionName '2.2'
+        versionCode 4
+        versionName '2.3'
     }
 
     // kassa ilovasining sahifasi (index.html) shu yerdan olinadi: ikkala ilova doim bir xil

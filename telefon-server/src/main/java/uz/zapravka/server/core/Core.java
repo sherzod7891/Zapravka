@@ -1032,6 +1032,33 @@ public final class Core {
             }
             return;
         }
+        if (m.equals("POST") && p.equals("peer/adopt")) {
+            if (!cfg.publicMode) { r.json(403, Json.map("error", "Faqat internet server shu tarzda qo'shiladi")); return; }
+            Map<String, Object> b = q.json(20000);
+            synchronized (this) {
+                boolean others = false;
+                for (Map<String, Object> x : servers.values()) if (!peer.id.equals(x.get("id")) && !"removed".equals(x.get("status"))) others = true;
+                if (joining || peer.joined || !usersAll().isEmpty() || !docs.isEmpty() || others) { r.json(409, Json.map("error", "Bu server bo'sh emas: unda allaqachon ma'lumot yoki boshqa tizim bor")); return; }
+                String ce = codeOk(q, b.get("code"));
+                if (!ce.isEmpty()) { r.json(403, Json.map("error", ce)); return; }
+                String id = S(b.get("id")), kh = S(b.get("keyHash")), cl = S(b.get("cluster"));
+                if (!okId(id) || id.equals(peer.id) || !HEX64.matcher(kh).matches() || !HEX64.matcher(cl).matches()) { r.json(400, Json.map("error", "So'rov noto'g'ri")); return; }
+                long t = now();
+                peer.cluster = cl; peer.joined = true; peer.synced = false; peer.blocked = false;
+                peer.seeds = new ArrayList<>(); peer.seedIds = new LinkedHashMap<>(); peer.links = new LinkedHashMap<>();
+                savePeer();
+                servers.clear();
+                String nm = cut(S(b.get("name")).trim(), 60).trim();
+                servers.put(id, Json.map("id", id, "name", nm.isEmpty() ? "Server" : nm, "device", cut(S(b.get("device")), 80), "version", cut(S(b.get("version")), 10),
+                        "keyHash", kh, "urls", cleanUrls(b.get("urls")), "via", "", "createdAt", t, "updatedAt", t, "status", "active", "stAt", t, "lastSeen", t));
+                selfEntry();
+                saveDb();
+                setupDone();
+                log.line("  Bu server " + servers.get(id).get("name") + " tizimiga internet server sifatida qo'shildi. Ma'lumotlar kutilmoqda...");
+                r.json(200, Json.map("status", "active", "id", peer.id, "name", peer.name, "keyHash", keyHash, "urls", myUrls(), "proto", PROTO));
+            }
+            return;
+        }
         if (m.equals("POST") && p.equals("peer/join")) {
             synchronized (this) {
                 if (peer.cluster.isEmpty() || joining || (peer.joined && !peer.synced)) { r.json(503, Json.map("error", "Bu server hali tayyor emas. Boshqa server manzilini kiriting")); return; }
@@ -1097,6 +1124,7 @@ public final class Core {
                 mergeMeta(b);
                 saveDb();
                 if (n > 0) log.line("  " + e.get("name") + " serveridan " + n + " ta o'zgarish olindi");
+                if (peer.joined && !peer.synced && !Boolean.TRUE.equals(b.get("more"))) { peer.synced = true; savePeer(); log.line("  " + e.get("name") + " serveridan ma'lumotlar olindi. Server ishga tayyor."); }
                 Link li = link(S(e.get("id")));
                 li.inAt = now();
                 Object[] out = outChanges(N(b.get("since")));
@@ -1200,7 +1228,7 @@ public final class Core {
                         L = peer.links.get(id);
                         if (L == null) { L = new long[]{0, 0}; peer.links.put(id, L); }
                         out = outChanges(L[1]);
-                        body = Json.map("since", L[0], "docs", out[0]);
+                        body = Json.map("since", L[0], "docs", out[0], "more", out[2]);
                         body.putAll(metaOut());
                     }
                     Http.Reply r = call(url, "peer/sync", body, true);
@@ -1422,6 +1450,39 @@ public final class Core {
                 for (Map<String, Object> x : invites.values()) if ("open".equals(x.get("status"))) inv.add(pubInvite(x));
                 Collections.sort(inv, (a, b) -> Long.compare(N(b.get("createdAt")), N(a.get("createdAt"))));
                 r.json(200, Json.map("self", peer.id, "blocked", peer.blocked, "list", l, "invites", inv));
+            }
+            return;
+        }
+        if (m.equals("POST") && p.equals("servers/hub")) {
+            Map<String, Object> b = q.json(5000);
+            Map<String, Object> body;
+            String url;
+            synchronized (this) {
+                if (peer.blocked || peer.cluster.isEmpty()) { r.json(409, Json.map("error", "Bu server hozir boshqa serverni qo'sha olmaydi")); return; }
+                String raw = S(b.get("url")).trim();
+                if (!raw.isEmpty() && !raw.matches("(?i)^https?://.*")) raw = (raw.split("[/:]")[0].matches(".*[A-Za-z].*") ? "https://" : "http://") + raw;
+                url = normUrl(raw);
+                if (url.isEmpty()) { r.json(400, Json.map("error", "Internet server manzilini to'g'ri yozing, masalan https://1-2-3-4.sslip.io")); return; }
+                body = Json.map("code", S(b.get("code")).trim(), "cluster", peer.cluster, "id", peer.id, "keyHash", keyHash, "name", peer.name, "device", cfg.device, "version", VERSION, "urls", myUrls());
+            }
+            Http.Reply rr;
+            try { rr = call(url, "peer/adopt", body, false); }
+            catch (Exception e) { r.json(502, Json.map("error", "Internet serverga ulanib bo'lmadi: " + url + ". Manzilni va server yoqilganini tekshiring.")); return; }
+            if (rr.status != 200) { r.json(rr.status >= 400 && rr.status < 500 ? rr.status : 502, Json.map("error", S(rr.json.get("error")).isEmpty() ? "Internet server xatosi " + rr.status : S(rr.json.get("error")))); return; }
+            String hid = S(rr.json.get("id")), hk = S(rr.json.get("keyHash"));
+            if (!okId(hid) || !HEX64.matcher(hk).matches() || hid.equals(peer.id)) { r.json(502, Json.map("error", "Internet server noto'g'ri javob berdi")); return; }
+            synchronized (this) {
+                long t = now();
+                List<Object> urls = new ArrayList<>();
+                urls.add(url);
+                List<Object> hu = Json.arr(rr.json.get("urls"));
+                if (hu != null) urls.addAll(hu);
+                String nm = cut(S(rr.json.get("name")).trim(), 60).trim();
+                servers.put(hid, Json.map("id", hid, "name", nm.isEmpty() ? "Internet server" : nm, "device", "Internet server", "version", "", "keyHash", hk,
+                        "urls", cleanUrls(urls), "via", peer.id, "createdAt", t, "updatedAt", t, "status", "active", "stAt", t, "lastSeen", t));
+                saveDb();
+                log.line("  Admin " + S(me.get("name")) + " internet serverni qo'shdi: " + url);
+                r.json(200, Json.map("server", pubServer(servers.get(hid))));
             }
             return;
         }
