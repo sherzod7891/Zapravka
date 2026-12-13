@@ -44,7 +44,8 @@ public class MainActivity extends Activity {
     private boolean busy;
     private String joinMsg = "";
     private boolean configuredShown;
-    private TextView status, addrs, peers, counts, log;
+    private TextView status, addrs, peers, counts, log, setupInfo;
+    private LinearLayout setupCard;
     private Button runBtn, batteryBtn;
 
     @Override
@@ -144,6 +145,41 @@ public class MainActivity extends Activity {
         root.addView(card);
         space(12);
         root.addView(text("Token bir marta ishlaydi va 3 kun amal qiladi. Kod 5 marta xato kiritilsa, token bekor bo'ladi.", 13, MUTED));
+        space(16);
+
+        // Hali hech qanday server yo'q bo'lsa: shu telefon tizimning birinchi serveri bo'ladi
+        LinearLayout first = card();
+        first.addView(text("Hali server yo'qmi?", 18, TEXT));
+        space(first, 6);
+        first.addView(text("Bu telefonni tizimning birinchi serveri qiling. Keyin kassa ilovasini unga ulab, tizim adminini yaratasiz. Boshqa telefonlar va Oracle keyin token va kod bilan qo'shiladi.", 14, MUTED));
+        space(first, 12);
+        final Button mk = button("Birinchi server qilish", false);
+        mk.setOnClickListener(v -> {
+            if (busy) return;
+            new AlertDialog.Builder(this)
+                    .setTitle("Birinchi server qilinsinmi?")
+                    .setMessage("Bu telefonda yangi, bo'sh tizim ochiladi. Agar sizda boshqa ishlab turgan server bo'lsa, buning o'rniga yuqoridagi token va kod bilan ulang.")
+                    .setNegativeButton("Yo'q", null)
+                    .setPositiveButton("Ha, birinchi server", (d, w) -> {
+                        busy = true;
+                        final String n = name.getText().toString().trim();
+                        new Thread(() -> {
+                            Core c = Holder.core(this);
+                            if (!n.isEmpty()) c.setName(n);
+                            c.makeFirst();
+                            Holder.log("Bu telefon tizimning birinchi serveri bo'ldi");
+                            ui.post(() -> {
+                                busy = false;
+                                Holder.setWanted(this, true);
+                                ServerService.start(this);
+                                build();
+                            });
+                        }, "first").start();
+                    })
+                    .show();
+        });
+        first.addView(mk);
+        root.addView(first);
     }
 
     private void buildStatus(Core c) {
@@ -169,6 +205,15 @@ public class MainActivity extends Activity {
         });
         card.addView(runBtn);
         root.addView(card);
+        space(12);
+
+        // Birinchi kirish: hali xodim yo'q bo'lsa, admin yaratish uchun sozlash kodi
+        setupCard = card();
+        setupCard.addView(text("Tizim adminini yaratish", 16, TEXT));
+        space(setupCard, 6);
+        setupInfo = text("", 15, TEXT);
+        setupCard.addView(setupInfo);
+        root.addView(setupCard);
         space(12);
 
         LinearLayout a = card();
@@ -262,6 +307,11 @@ public class MainActivity extends Activity {
             p.append("• ").append(e.get("name")).append(" — ").append(state).append('\n');
         }
         peers.setText(p.length() == 0 ? "Hali yo'q" : p.toString().trim());
+        String sc = c.isJoined() ? "" : c.setupCode();
+        setupCard.setVisibility(sc.isEmpty() ? View.GONE : View.VISIBLE);
+        if (!sc.isEmpty()) setupInfo.setText("1. Kassa ilovasida \"Orqaga\" > \"Ulanishni o'zgartirish\" ni tanlang va pastdagi manzilni yozing. Kassa ilovasi shu telefonning o'zida bo'lsa: 127.0.0.1:8080\n"
+                + "2. Tizim adminini yarating va shu sozlash kodini kiriting:\n\n      " + sc + "\n\n"
+                + "Eski ma'lumotlarni olib o'tish uchun: avval kassa ilovasida Sozlamalar > \"Zaxirani faylga saqlash\", keyin admin yaratish oynasida shu faylni tanlang.");
         log.setText(Holder.logText());
         boolean ignoring = true;
         if (Build.VERSION.SDK_INT >= 23) {

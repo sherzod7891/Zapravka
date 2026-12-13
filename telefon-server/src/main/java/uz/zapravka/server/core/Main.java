@@ -72,7 +72,7 @@ public final class Main {
         System.out.println("  Zapravka kassasi serveri ishlayapti (v" + Core.VERSION + ", Java)");
         System.out.println("  Ma'lumotlar: " + c.dir);
         System.out.println(core.appOk() ? "  Ilova sahifasi: " + c.app.where() : "  DIQQAT: ilova fayli (index.html) topilmadi.");
-        if (c.publicMode) {
+        if (c.publicMode && !core.isJoined()) {
             String sc = core.setupCode();
             if (!sc.isEmpty()) System.out.println("  SOZLASH KODI: " + sc);
         }

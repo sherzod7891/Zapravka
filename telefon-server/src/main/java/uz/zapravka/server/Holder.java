@@ -29,6 +29,7 @@ final class Holder {
             c.dir = new File(app.getFilesDir(), "server");
             c.port = PORT;
             c.host = "0.0.0.0";
+            c.publicMode = true; // birinchi admin faqat telefon ekranidagi sozlash kodi bilan yaratiladi
             c.device = "Telefon (" + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + ")";
             c.log = Holder::log;
             c.err = s -> log("Xato: " + s);

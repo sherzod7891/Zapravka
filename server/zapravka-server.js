@@ -1051,7 +1051,7 @@ server.listen(PORT, HOST, () => {
   if (PUBLIC) {
     console.log('  Internet rejimi: ' + HOST + ':' + PORT + (TRUST_PROXY ? ' (Caddy orqali HTTPS)' : ''));
     ensureSetupCode();
-    if (setupCode) {
+    if (setupCode && !peer.joined) {
       console.log('');
       console.log('  SOZLASH KODI: ' + setupCode);
       console.log('  Birinchi adminni yaratishda yoki zaxiradan boshlashda shu kodni kiriting.');
