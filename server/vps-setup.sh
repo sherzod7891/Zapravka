@@ -80,6 +80,8 @@ cd "$BASE"
 . "$BASE/sozlama.sh"
 export ZAPRAVKA_DATA="$DATA" ZAPRAVKA_APP="$BASE/index.html" ZAPRAVKA_PUBLIC=1 TRUST_PROXY=1 HOST=0.0.0.0
 [ -n "\$ZS_URL" ] && export ZAPRAVKA_URL="\$ZS_URL"
+# Telegram bot tokeni (bot.sh yozadi, faqat shu foydalanuvchi o'qiy oladi)
+[ -f "$BASE/bot-token" ] && export ZAPRAVKA_BOT_TOKEN="\$(cat "$BASE/bot-token")"
 while [ ! -f "$BASE/toxtatilgan" ]; do
   "$NODE" "$BASE/zapravka-server.js" "\$ZS_PORT" >>"$LOGF" 2>&1 || true
   [ -f "$BASE/toxtatilgan" ] && break
@@ -114,6 +116,26 @@ cat > "$BASE/qayta.sh" <<EOF
 bash "$BASE/toxtat.sh" >/dev/null; sleep 2; bash "$BASE/yoq.sh"; sleep 3; bash "$BASE/holat.sh"
 EOF
 
+cat > "$BASE/bot.sh" <<EOF
+#!/usr/bin/env bash
+# Telegram bot tokenini serverga yozadi. Token ekranda ko'rinmaydi va chatga yozilmaydi.
+#   bash ~/zapravka/bot.sh         token kiritish yoki almashtirish
+#   bash ~/zapravka/bot.sh ochir   botni serverdan uzish
+if [ "\$1" = "ochir" ]; then rm -f "$BASE/bot-token"; echo "Bot tokeni o'chirildi"; bash "$BASE/qayta.sh"; exit 0; fi
+printf "BotFather bergan tokenni joylang (ekranda ko'rinmaydi) va Enter bosing: "
+read -rs T; echo
+T="\$(printf %s "\$T" | tr -d '[:space:]')"
+if ! printf %s "\$T" | grep -Eq '^[0-9]+:[A-Za-z0-9_-]{20,}\$'; then echo "XATO: bu bot tokeniga o'xshamaydi. Token 123456:ABC... ko'rinishida bo'ladi."; exit 1; fi
+J="\$(curl -s --max-time 15 "https://api.telegram.org/bot\$T/getMe" || true)"
+if printf %s "\$J" | grep -q '"ok":true'; then
+  echo "Bot topildi: @\$(printf %s "\$J" | sed -n 's/.*"username":"\([^"]*\)".*/\1/p')"
+elif [ -z "\$J" ]; then echo "Telegramga ulanib bo'lmadi, token tekshirilmadi, lekin saqlanadi."
+else echo "XATO: Telegram bu tokenni qabul qilmadi. BotFather'dan tokenni qayta nusxalang."; exit 1; fi
+umask 077; printf %s "\$T" > "$BASE/bot-token"; chmod 600 "$BASE/bot-token"
+echo "Token saqlandi. Server qayta yoqilmoqda..."
+bash "$BASE/qayta.sh"
+EOF
+
 cat > "$BASE/holat.sh" <<EOF
 #!/usr/bin/env bash
 . "$BASE/sozlama.sh"
@@ -121,6 +143,7 @@ if curl -fsS --max-time 5 "http://127.0.0.1:\$ZS_PORT/api/health" >/dev/null 2>&
 [ -n "\$ZS_URL" ] && echo "Manzil: \$ZS_URL"
 echo "Mashina yoqilganiga: \$(uptime -p 2>/dev/null || uptime)"
 grep "to'xtadi" "$LOGF" 2>/dev/null | tail -n 3
+[ -f "$BASE/bot-token" ] && echo "Telegram bot: token sozlangan" || echo "Telegram bot: token yo'q (bash $BASE/bot.sh bilan kiritiladi)"
 [ -f "$DATA/sozlash-kodi.txt" ] && echo "SOZLASH KODI: \$(cat "$DATA/sozlash-kodi.txt")"
 true
 EOF

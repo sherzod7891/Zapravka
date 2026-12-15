@@ -196,6 +196,22 @@ nav a.on svg{color:var(--acc)}
 <script>
 {
 const SERVER = !!window.ZSRV;
+/* Telegram Mini App: Telegram sahifani #tgWebAppData=... bilan ochadi. Uni olib, manzilni tozalaymiz */
+const TG = (() => {
+  if (!SERVER) return '';
+  let d = '';
+  try {
+    const m = /[#&]tgWebAppData=([^&]*)/.exec(location.hash);
+    if (m) { d = decodeURIComponent(m[1]); sessionStorage.setItem('zapravka.tg', d); history.replaceState(null, '', location.pathname + location.search); }
+    else d = sessionStorage.getItem('zapravka.tg') || '';
+  } catch (e) {}
+  if (d) {
+    const sc = document.createElement('script'); sc.src = 'https://telegram.org/js/telegram-web-app.js';
+    sc.onload = () => { try { const w = window.Telegram.WebApp; w.ready(); w.expand(); if (w.setHeaderColor) w.setHeaderColor('#06222e'); } catch (e) {} };
+    document.head.appendChild(sc);
+  }
+  return d;
+})();
 const LS = SERVER ? 'zapravka.srv.v1' : 'zapravka.v1';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -398,7 +414,7 @@ function me() { const u = meId && users().find(x => x.id === meId); return u && 
 const isRole = (...r) => { const u = me(); return !!u && r.includes(u.role); };
 function login(u) { meId = u.id; try { localStorage.setItem(MEK, JSON.stringify({ id: u.id, until: Date.now() + 16 * 3600e3 })); localStorage.setItem('zapravka.last', u.id); } catch (e) {} }
 function logout() {
-  if (SERVER) { api('logout', { method: 'POST' }).catch(() => {}); tok = ''; try { localStorage.removeItem(TOK); } catch (e) {} srvPublic(); }
+  if (SERVER) { api('logout', { method: 'POST', body: TG ? { tgInit: TG } : {} }).catch(() => {}); tok = ''; try { localStorage.removeItem(TOK); } catch (e) {} srvPublic(); }
   meId = null; try { localStorage.removeItem(MEK); } catch (e) {} authMode = 'login'; location.hash = ''; render();
 }
 let authMode = 'login', cloudReady = true;
@@ -470,7 +486,7 @@ function authHtml() {
       authLink('toLogin', 'Hisobingiz bormi?', 'Kirish');
   }
   let last = ''; try { last = localStorage.getItem('zapravka.lastLogin') || ''; } catch (e) {}
-  return '<section class="hero">' + PUMPSVG + '<h1>Kirish</h1><p>Login va parolingizni kiriting.</p></section>' +
+  return '<section class="hero">' + PUMPSVG + '<h1>Kirish</h1><p>' + (TG ? 'Birinchi marta login va parolingizni kiriting. Telegram hisobingiz bog\'lanadi va keyingi safar kassa o\'zi ochiladi.' : 'Login va parolingizni kiriting.') + '</p></section>' +
     '<form id="lf" class="card grid2 auth" style="margin-top:14px" autocomplete="on">' + loginField('lLogin', 'Login', 'username', last) + pwField('lPass', 'Parol', 'current-password') +
     '<p class="note full neg" id="lErr" style="grid-column:1/-1;margin:0" role="alert"></p>' +
     '<button class="pri full" style="grid-column:1/-1">Kirish</button>' +
@@ -529,7 +545,7 @@ function bindAuth() {
     if (!ident || !pw) return err('Login va parolni kiriting');
     try { localStorage.setItem('zapravka.lastLogin', ident); } catch (er) {}
     if (SERVER) {
-      try { srvLogin(await api('login', { method: 'POST', body: { login: ident, password: pw } })); }
+      try { srvLogin(await api('login', { method: 'POST', body: { login: ident, password: pw, ...(TG ? { tgInit: TG } : {}) } })); }
       catch (er) { err(er.code === 'unavailable' ? srvDownMsg : er.message); }
       return;
     }
@@ -991,7 +1007,10 @@ function srvStart() {
   srvTakeStash();
   cloudReady = false; setSync('Serverga ulanmoqda…');
   col = { doc: id => ({ set: o => api('doc/' + encodeURIComponent(id), { method: 'PUT', body: { data: o } }), delete: () => api('doc/' + encodeURIComponent(id), { method: 'DELETE' }) }) };
-  if (!tok) { meId = null; srvPublic(); } else { srvSync(true); srvTgLoad(); }
+  if (!tok && TG) {
+    meId = null;
+    api('tg/app', { method: 'POST', body: { initData: TG } }).then(r => { if (r && r.token) srvLogin(r); else srvPublic(); }).catch(e => { srvPublic(); if (e.code !== 'unavailable') toast(e.message); });
+  } else if (!tok) { meId = null; srvPublic(); } else { srvSync(true); srvTgLoad(); }
   const loop = () => {
     srvTick++;
     if (tok) { if (!document.hidden || st.pending.length || srvTick % 10 === 0) srvSync(false); if (srvTick % 20 === 0) srvTgLoad(); }
@@ -2040,7 +2059,7 @@ async function srvListLoad() {
 async function bindSrvSet() {
   srvListLoad();
   const tk = $('#tgTok'), ch = $('#tgChat'), au = $('#tgAuto'), info = $('#tgInfo');
-  const show = () => { info.textContent = srvTg.ready ? 'Tayyor' + (srvTg.chatName ? ': hisobot "' + srvTg.chatName + '" chatiga boradi.' : '.') + (srvTg.queue ? ' Navbatda ' + srvTg.queue + ' ta hisobot bor.' : '') : srvTg.hasToken ? 'Token saqlangan. Chat raqamini kiriting yoki "Chat raqamini topish" ni bosing.' : 'Token va chat raqamini kiriting.'; };
+  const show = () => { info.textContent = (srvTg.botError ? 'Bot: ' + srvTg.botError + ' ' : srvTg.bot === 'ok' ? 'Bot ishlayapti' + (srvTg.app ? ', kassa Telegram ichida ochiladi.' : ', lekin server manzili https emas, kassa Telegram ichida ochilmaydi.') + ' ' : '') + (srvTg.ready ? 'Tayyor' + (srvTg.chatName ? ': hisobot "' + srvTg.chatName + '" chatiga boradi.' : '.') + (srvTg.queue ? ' Navbatda ' + srvTg.queue + ' ta hisobot bor.' : '') : srvTg.hasToken ? 'Token saqlangan. Chat raqamini kiriting yoki "Chat raqamini topish" ni bosing.' : 'Token va chat raqamini kiriting.'); };
   const fill = () => { ch.value = srvTg.chat || ''; au.checked = srvTg.auto !== false; tk.value = ''; tk.placeholder = srvTg.hasToken ? 'Saqlangan. Almashtirish uchun yangisini yozing' : '123456:ABC…'; show(); };
   const err = e => toast(e.code === 'unavailable' ? srvDownMsg : e.message);
   $('#tgSave').onclick = async () => {

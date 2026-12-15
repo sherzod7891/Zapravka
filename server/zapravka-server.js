@@ -30,7 +30,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 
-const VERSION = '2.5';
+const VERSION = '2.6';
 /* buyruq qatori: node zapravka-server.js [port] [--join MANZIL --token TOKEN --code KOD] [--name "NOM"] [--url OMMAVIY_MANZIL] [--leave] */
 const ARGS = (() => {
   const a = process.argv.slice(2), o = {};
@@ -53,6 +53,7 @@ const DIR = process.env.ZAPRAVKA_DATA || path.join(os.homedir(), 'zapravka-data'
 const DB_FILE = path.join(DIR, 'db.json');
 const SES_FILE = path.join(DIR, 'sessions.json');
 const TG_FILE = path.join(DIR, 'telegram.json');
+const TG_API = /^https?:\/\/[^\s]+$/.test(process.env.ZAPRAVKA_TG_API || '') ? process.env.ZAPRAVKA_TG_API.replace(/\/+$/, '') : 'https://api.telegram.org';
 const BK_DIR = path.join(DIR, 'zaxira');
 const APP_FILES = [process.env.ZAPRAVKA_APP, path.join(__dirname, 'index.html'), path.join(__dirname, '..', 'app', 'src', 'main', 'assets', 'index.html')].filter(Boolean);
 const SESSION_MS = 16 * 3600e3;
@@ -352,7 +353,7 @@ function chunks(text) {
   return out;
 }
 async function tgCall(method, params) {
-  const r = await fetch('https://api.telegram.org/bot' + tgc.token + '/' + method, { method: 'POST', body: new URLSearchParams(params), signal: AbortSignal.timeout(15000) });
+  const r = await fetch(TG_API + '/bot' + tgc.token + '/' + method, { method: 'POST', body: new URLSearchParams(params), signal: AbortSignal.timeout(15000) });
   let j = null; try { j = await r.json(); } catch (e) {}
   return j || { ok: false, description: 'HTTP ' + r.status };
 }
@@ -387,6 +388,86 @@ function markSent(shiftId) {
   saveDb();
 }
 setInterval(tgFlush, 60000);
+
+/* ---------- Telegram bot va Mini App ----------
+   Bot /start ga "Kassani ochish" tugmasini beradi, menyuga ham shu tugma qo'yiladi.
+   Kassa Telegram ichida shu serverning https manzilidan ochiladi. Telegram yuborgan
+   initData bot tokeni bilan tekshiriladi; xodim bir marta login qilgach, uning
+   Telegram hisobi kassadagi foydalanuvchiga bog'lanadi va keyin o'zi kiradi. */
+tgc.links = tgc.links && typeof tgc.links === 'object' ? tgc.links : {};
+/* VPS'da bot.sh yozgan token (ZAPRAVKA_BOT_TOKEN) har ishga tushishda ustun turadi */
+if (/^\d+:[\w-]{20,}$/.test(process.env.ZAPRAVKA_BOT_TOKEN || '') && process.env.ZAPRAVKA_BOT_TOKEN !== tgc.token) { tgc.token = process.env.ZAPRAVKA_BOT_TOKEN; tgc.offset = 0; saveTg(); }
+tgc.offset = Number(tgc.offset) || 0;
+const tgBot = { state: '', error: '', menuFor: '', lastChat: null, timer: null };
+const tokOk = t => /^\d+:[\w-]{20,}$/.test(t || '');
+const appUrl = () => /^https:\/\/[^/\s]+/.test(peer.url || '') ? String(peer.url).replace(/\/+$/, '') + '/' : '';
+function tgInit(initData) {
+  if (!tokOk(tgc.token) || typeof initData !== 'string' || !initData || initData.length > 8192) return null;
+  let ps; try { ps = new URLSearchParams(initData); } catch (e) { return null; }
+  const hash = ps.get('hash') || '';
+  if (!/^[a-f0-9]{64}$/.test(hash)) return null;
+  ps.delete('hash');
+  const dcs = [...ps.entries()].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0).map(([k, v]) => k + '=' + v).join('\n');
+  const secret = crypto.createHmac('sha256', 'WebAppData').update(tgc.token).digest();
+  const calc = crypto.createHmac('sha256', secret).update(dcs).digest();
+  if (!crypto.timingSafeEqual(calc, Buffer.from(hash, 'hex'))) return null;
+  const at = Number(ps.get('auth_date')) * 1000;
+  if (!at || Date.now() - at > 7 * 86400e3) return null;
+  let u; try { u = JSON.parse(ps.get('user') || ''); } catch (e) { return null; }
+  if (!u || !/^\d{1,20}$/.test(String(u.id || ''))) return null;
+  return { id: String(u.id), name: [u.first_name, u.last_name].filter(Boolean).join(' ').slice(0, 80) };
+}
+async function tgSetMenu() {
+  const url = appUrl(), key = tgc.token + '|' + url;
+  if (tgBot.menuFor === key) return;
+  const mb = url ? { type: 'web_app', text: 'Kassa', web_app: { url } } : { type: 'default' };
+  const j = await tgCall('setChatMenuButton', { menu_button: JSON.stringify(mb) });
+  await tgCall('setMyCommands', { commands: JSON.stringify([{ command: 'start', description: 'Kassani ochish' }]) });
+  if (j && j.ok) tgBot.menuFor = key;
+}
+async function tgOnUpdate(u) {
+  const msg = u.message || u.channel_post || u.edited_message || (u.my_chat_member ? { chat: u.my_chat_member.chat } : null);
+  if (!msg || !msg.chat) return;
+  tgBot.lastChat = msg.chat;
+  if (!u.message || msg.chat.type !== 'private' || typeof msg.text !== 'string') return;
+  const url = appUrl();
+  const text = url ? 'Zapravka kassasi. Kassani ochish uchun pastdagi tugmani bosing. Birinchi marta login va parolingizni kiritasiz, keyin o\'zi kiradi.'
+    : 'Zapravka kassasi. Server manzili https bilan sozlanmagan, shuning uchun kassani Telegram ichida ochib bo\'lmaydi. Tizim adminiga ayting.';
+  const params = { chat_id: String(msg.chat.id), text };
+  if (url) params.reply_markup = JSON.stringify({ inline_keyboard: [[{ text: '⛽ Kassani ochish', web_app: { url } }]] });
+  await tgCall('sendMessage', params);
+}
+async function tgPoll() {
+  let wait = 1000;
+  try {
+    if (!tokOk(tgc.token)) { tgBot.state = ''; tgBot.error = ''; wait = 10000; return; }
+    const tok = tgc.token;
+    try { await tgSetMenu(); } catch (e) {}
+    let j;
+    try {
+      const r = await fetch(TG_API + '/bot' + tok + '/getUpdates', { method: 'POST', body: new URLSearchParams({ offset: String(tgc.offset), timeout: '25', allowed_updates: JSON.stringify(['message', 'channel_post', 'my_chat_member']) }), signal: AbortSignal.timeout(40000) });
+      j = await r.json().catch(() => null);
+    } catch (e) { tgBot.state = 'offline'; tgBot.error = 'Telegramga ulanib bo\'lmadi'; wait = 15000; return; }
+    if (tok !== tgc.token) return;
+    if (!j || !j.ok) {
+      const d = String(j && j.description || '');
+      tgBot.state = 'error';
+      tgBot.error = /webhook/i.test(d) ? 'Botda webhook yoqilgan, shuning uchun bot xabarlarni bu serverga bermayapti. Webhookni o\'chirish kerak.'
+        : /terminated by other/i.test(d) ? 'Shu bot boshqa joyda ham ishlayapti (boshqa server yoki dastur). Bot faqat bitta joyda ishlashi kerak.'
+        : j && j.error_code === 401 ? 'Telegram bot tokenini qabul qilmadi.' : 'Telegram xatosi: ' + d.slice(0, 120);
+      wait = 30000; return;
+    }
+    tgBot.state = 'ok'; tgBot.error = '';
+    const list = Array.isArray(j.result) ? j.result : [];
+    for (const u of list) {
+      tgc.offset = Math.max(tgc.offset, Number(u.update_id) + 1);
+      try { await tgOnUpdate(u); } catch (e) {}
+    }
+    if (list.length) saveTg();
+    wait = 200;
+  } finally { tgBot.timer = setTimeout(tgPoll, wait); }
+}
+function tgRestart() { clearTimeout(tgBot.timer); tgBot.menuFor = ''; tgBot.lastChat = null; tgBot.state = ''; tgBot.error = ''; tgc.offset = 0; tgBot.timer = setTimeout(tgPoll, 500); }
 
 /* ---------- bir nechta server: taklif (token + kod), to'r shaklidagi sinxron ----------
  * Har bir server o'z bazasini saqlaydi va registrdagi har bir faol server bilan o'zgarishlarni almashadi.
@@ -881,7 +962,7 @@ function appHtml() {
 }
 function page(res) {
   const base = appHtml();
-  const head = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
+  const head = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org", 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
   if (!base) {
     res.writeHead(503, head);
     return res.end('<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Zapravka kassasi</title>' +
@@ -1039,11 +1120,22 @@ async function api(req, res, url) {
     const u = typeof pw === 'string' && pw ? cands.find(x => sameHex(pinHash(pw, x.salt), x.hash)) : null;
     if (u && u.status === 'active') {
       fails.delete('u:' + key);
+      const tv = b.tgInit ? tgInit(b.tgInit) : null;
+      if (tv) { tgc.links[tv.id] = u.id; saveTg(); }
       return send(res, 200, { token: newSession(u.id), user: pub(u) });
     }
     if (u) return send(res, 403, { error: u.status === 'pending' ? 'Tizim admini hali tasdiqlamagan. Tasdiqlangach kira olasiz.' : 'Hisobingiz bloklangan. Tizim adminiga murojaat qiling.' });
     failed('u:' + key, 3600e3); failed('ip:' + ip);
     return send(res, 401, { error: byId ? 'PIN noto\'g\'ri.' : 'Login yoki parol noto\'g\'ri.' });
+  }
+
+  if (m === 'POST' && p === 'tg/app') {
+    const b = await readBody(req, 20000);
+    const v = tgInit(b.initData);
+    if (!v) return send(res, 401, { error: 'Telegram tasdig\'i noto\'g\'ri. Kassani bot tugmasidan qayta oching.' });
+    const u = usersAll().find(x => x.id === tgc.links[v.id]);
+    if (u && u.status === 'active') return send(res, 200, { token: newSession(u.id), user: pub(u) });
+    return send(res, 200, { need: 'login', name: v.name });
   }
 
   const a = auth(req);
@@ -1072,7 +1164,11 @@ async function api(req, res, url) {
     if (nu.hash !== me.hash) { dropSessionsOf(me.id); sentIds.delete(a.key); token = newSession(me.id); }
     return send(res, 200, { ok: true, user: pub(nu), token });
   }
-  if (m === 'POST' && p === 'logout') { sessions[a.key].off = true; sentIds.delete(a.key); saveSessions(); return send(res, 200, { ok: true }); }
+  if (m === 'POST' && p === 'logout') {
+    const b = await readBody(req, 20000).catch(() => ({}));
+    const tv = b && b.tgInit ? tgInit(b.tgInit) : null;
+    if (tv && tgc.links[tv.id] === me.id) { delete tgc.links[tv.id]; saveTg(); }
+    sessions[a.key].off = true; sentIds.delete(a.key); saveSessions(); return send(res, 200, { ok: true }); }
   if (m === 'GET' && p === 'changes') {
     const r = changes(Number(url.searchParams.get('since') || 0), me, a.key);
     r.me = pub(me);
@@ -1117,7 +1213,7 @@ async function api(req, res, url) {
   if (m === 'GET' && p === 'info') {
     return send(res, 200, { ips: lanIps(), port: PORT, version: VERSION });
   }
-  if (p === 'tg' && m === 'GET') return send(res, 200, { ready: tgReady(), auto: tgc.auto !== false, chatName: tgc.chatName || '', hasToken: !!tgc.token, chat: me.role === 'admin' ? String(tgc.chat || '') : '', queue: tgc.queue.length });
+  if (p === 'tg' && m === 'GET') return send(res, 200, { ready: tgReady(), auto: tgc.auto !== false, chatName: tgc.chatName || '', hasToken: !!tgc.token, chat: me.role === 'admin' ? String(tgc.chat || '') : '', queue: tgc.queue.length, bot: tgBot.state, botError: tgBot.error, app: appUrl(), linked: Object.values(tgc.links).filter(id => id === me.id).length, linkedAll: me.role === 'admin' ? Object.keys(tgc.links).length : undefined });
   if (p === 'tg/send' && m === 'POST') {
     const b = await readBody(req, 100000);
     const text = String(b.text || '').slice(0, 40000);
@@ -1134,17 +1230,23 @@ async function api(req, res, url) {
     const b = await readBody(req, 10000);
     if (typeof b.token === 'string' && b.token.trim()) {
       if (!/^\d+:[\w-]{20,}$/.test(b.token.trim())) return send(res, 400, { error: 'Token noto\'g\'ri ko\'rinishda' });
-      tgc.token = b.token.trim();
+      if (b.token.trim() !== tgc.token) { tgc.token = b.token.trim(); tgRestart(); }
     }
     if (typeof b.chat === 'string') { if (b.chat.trim() && !/^-?\d+$/.test(b.chat.trim())) return send(res, 400, { error: 'Chat raqami noto\'g\'ri' }); if (b.chat.trim() !== String(tgc.chat)) tgc.chatName = ''; tgc.chat = b.chat.trim(); }
     if (typeof b.auto === 'boolean') tgc.auto = b.auto;
-    if (b.forget === true) { tgc.token = ''; tgc.chat = ''; tgc.chatName = ''; }
+    if (b.forget === true) { tgc.token = ''; tgc.chat = ''; tgc.chatName = ''; tgRestart(); }
     tgc.updatedAt = bump(tgc.updatedAt);
     saveTg();
     return send(res, 200, { ok: true, ready: tgReady() });
   }
   if (p === 'tg/find' && m === 'POST') {
     if (!/^\d+:[\w-]{20,}$/.test(tgc.token || '')) return send(res, 400, { error: 'Avval bot tokenini saqlang' });
+    if (tgBot.state === 'ok' || tgBot.lastChat) {
+      const c = tgBot.lastChat;
+      if (!c) return send(res, 200, { error: 'Chat topilmadi. Botingizga /start yozing (guruh bo\'lsa, guruhga bitta xabar yozing) va qayta bosing.' });
+      tgc.chat = String(c.id); tgc.chatName = String(c.title || [c.first_name, c.last_name].filter(Boolean).join(' ') || c.username || '').slice(0, 80); tgc.updatedAt = bump(tgc.updatedAt); saveTg();
+      return send(res, 200, { chat: tgc.chat, chatName: tgc.chatName });
+    }
     try {
       const j = await tgCall('getUpdates', {});
       if (!j.ok) return send(res, 200, { error: 'Telegram tokenni qabul qilmadi: ' + (j.description || '') });
@@ -1218,4 +1320,5 @@ server.listen(PORT, HOST, () => {
   }
   console.log('');
   setTimeout(tgFlush, 3000);
+  tgBot.timer = setTimeout(tgPoll, 2000);
 });
