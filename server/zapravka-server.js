@@ -30,7 +30,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 
-const VERSION = '2.6';
+const VERSION = '2.7';
 /* buyruq qatori: node zapravka-server.js [port] [--join MANZIL --token TOKEN --code KOD] [--name "NOM"] [--url OMMAVIY_MANZIL] [--leave] */
 const ARGS = (() => {
   const a = process.argv.slice(2), o = {};
@@ -228,6 +228,28 @@ function dropSessionsOf(uid) {
   let ch = false;
   for (const v of Object.values(sessions)) if (v.uid === uid && !v.off) { v.off = true; ch = true; }
   if (ch) saveSessions();
+}
+
+/* Admin parolini tiklash (server to'xtatilgan holda VPS terminalidan, admin-parol.sh orqali):
+   ZAPRAVKA_NEW_PASS=... [ZAPRAVKA_ADMIN_LOGIN=...] node zapravka-server.js --admin-parol */
+if (process.argv.includes('--admin-parol')) {
+  const pw = process.env.ZAPRAVKA_NEW_PASS || '';
+  const list = usersAll(), admins = list.filter(u => u.role === 'admin');
+  if (!passOk(pw)) { console.error('XATO: ' + PASS_ERR); process.exit(1); }
+  if (!admins.length) { console.error('XATO: tizimda tizim admini topilmadi'); process.exit(1); }
+  const want = normLogin(process.env.ZAPRAVKA_ADMIN_LOGIN || '');
+  const pick = want ? admins.filter(u => normLogin(u.login) === want || (!u.login && nameKey(u) === want)) : admins;
+  if (pick.length !== 1) {
+    console.error(want ? 'XATO: bunday login bilan admin topilmadi.' : 'Tizimda bir nechta admin bor. Qaysi birining paroli tiklanishini login bilan yozing.');
+    console.error('Adminlar: ' + admins.map(u => (u.login || u.name) + (u.status !== 'active' ? ' (' + u.status + ')' : '')).join(', '));
+    process.exit(2);
+  }
+  const u = pick[0], nu = { ...u, salt: rnd(16), status: 'active' };
+  nu.hash = pinHash(pw, nu.salt);
+  setUsers(list.map(x => x.id === u.id ? nu : x));
+  dropSessionsOf(u.id);
+  console.log('Parol almashtirildi. Kirish uchun login: ' + (u.login || u.name));
+  process.exit(0);
 }
 
 /* PIN taxminlashdan himoya: har 5 xatodan keyin blok, har safar ikki baravar uzayadi (1 daqiqa, 2, 4 ... 24 soatgacha) */

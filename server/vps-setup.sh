@@ -136,6 +136,23 @@ echo "Token saqlandi. Server qayta yoqilmoqda..."
 bash "$BASE/qayta.sh"
 EOF
 
+cat > "$BASE/admin-parol.sh" <<EOF
+#!/usr/bin/env bash
+# Tizim admini parolini unutsa: yangi parol qo'yadi. Parol ekranda ko'rinmaydi.
+. "$BASE/sozlama.sh"
+printf "Admin logini (admin bitta bo'lsa, shunchaki Enter bosing): "
+read -r L
+printf "Yangi parol (kamida 6 belgi, ekranda ko'rinmaydi): "; read -rs P1; echo
+printf "Yangi parolni takrorlang: "; read -rs P2; echo
+if [ "\$P1" != "\$P2" ]; then echo "XATO: parollar bir xil emas"; exit 1; fi
+if [ \${#P1} -lt 6 ]; then echo "XATO: parol kamida 6 belgi bo'lsin"; exit 1; fi
+bash "$BASE/toxtat.sh" >/dev/null; sleep 2
+ZAPRAVKA_DATA="$DATA" ZAPRAVKA_NEW_PASS="\$P1" ZAPRAVKA_ADMIN_LOGIN="\$L" "$NODE" "$BASE/zapravka-server.js" --admin-parol
+R=\$?
+bash "$BASE/yoq.sh"; sleep 3; bash "$BASE/holat.sh"
+exit \$R
+EOF
+
 cat > "$BASE/holat.sh" <<EOF
 #!/usr/bin/env bash
 . "$BASE/sozlama.sh"
