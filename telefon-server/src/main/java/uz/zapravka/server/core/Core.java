@@ -42,7 +42,7 @@ import javax.crypto.spec.SecretKeySpec;
  * Node serverlar va telefonlar bitta tizimda birga ishlaydi.
  */
 public final class Core {
-    public static final String VERSION = "2.4";
+    public static final String VERSION = "2.5";
     static final int PROTO = 2;
     static final long SESSION_MS = 16L * 3600_000;
     static final long DAY = 24L * 3600_000;

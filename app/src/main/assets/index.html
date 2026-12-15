@@ -106,6 +106,29 @@ nav a{flex:1 0 74px;position:relative}
 .eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);min-height:40px;min-width:44px;padding:0;background:transparent;color:var(--mut)}
 .eye svg{width:22px;height:22px}
 .eye.on{color:var(--acc)}
+.rv{display:flex;flex-direction:column;padding:6px 16px 14px;background:var(--card);border:1px solid var(--line);border-radius:18px}
+.rv-h{font-family:"Space Grotesk",Inter,sans-serif;font-size:19px;font-weight:600;padding:12px 0 4px;line-height:1.25}
+.rv-m{font-size:13px;color:var(--mut)}
+.rv-s{font-size:13px;letter-spacing:.04em;font-weight:700;color:var(--acc);margin:18px 0 2px}
+.rv-r{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:8px 0;border-bottom:1px dashed var(--line);font-size:15px}
+.rv-r span{color:var(--mut)}
+.rv-r b{font-weight:600;text-align:end;font-variant-numeric:tabular-nums;white-space:nowrap}
+.rv-r.long{flex-direction:column;align-items:flex-start;gap:2px}
+.rv-r.long b{text-align:start;font-weight:500;white-space:normal;overflow-wrap:anywhere}
+.rv-r.tot span{color:var(--ink);font-weight:600}
+.rv-r.tot b{font-size:17px}
+.rv-r.neg b{color:var(--acc)}
+.rv-r.sub{padding-left:12px;font-size:14px}
+.rv-t{font-size:14px;padding:6px 0;color:var(--mut)}
+input[data-m]{font-variant-numeric:tabular-nums;font-weight:600;letter-spacing:.01em}
+.big,.figs b,td.n,.grp b,.pr b{font-variant-numeric:tabular-nums}
+.card{box-shadow:0 1px 2px rgba(6,34,46,.05),0 8px 22px rgba(6,34,46,.06)}
+.hero{background:linear-gradient(140deg,#06222e 0%,#0b3445 70%,#123f52 100%);box-shadow:0 10px 26px rgba(6,34,46,.18)}
+.pri{box-shadow:0 6px 16px rgba(255,46,126,.28)}
+button:active,.btn:active,.rowbtn:active{transform:scale(.98)}
+button,.btn,.rowbtn{transition:transform .08s ease,background-color .15s ease}
+.rowbtn{box-shadow:0 1px 2px rgba(6,34,46,.05)}
+nav{box-shadow:0 -6px 18px rgba(6,34,46,.18)}
 .link{background:transparent;color:var(--acc);padding:4px 6px;min-height:40px;text-decoration:underline;text-underline-offset:3px}
 .alink{text-align:center;margin:14px 0 0;color:var(--mut);font-size:15px}
 
@@ -181,6 +204,17 @@ const num = v => { const n = parseFloat(String(v ?? '').replace(/\s/g, '').repla
 const has = v => String(v ?? '').trim() !== '';
 function fmt(n, d = 0) { n = Number(n) || 0; const neg = n < 0; let [i, f] = Math.abs(n).toFixed(d).split('.'); i = i.replace(/\B(?=(\d{3})+(?!\d))/g, ' '); if (f) f = f.replace(/0+$/, ''); return (neg ? '-' : '') + i + (f ? ',' + f : ''); }
 const som = n => fmt(Math.round(n)) + " so'm";
+/* pul maydonlari: yozayotganda 30 000 kabi ajratiladi, saqlashda faqat raqam qoladi */
+const mIn = v => { const s = String(v ?? '').replace(/\s/g, ''); const m = s.match(/^(-?)(\d*)([.,]\d*)?$/); return m ? m[1] + m[2].replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + (m[3] ? ',' + m[3].slice(1) : '') : String(v ?? ''); };
+const vOf = el => el.dataset && el.dataset.m ? el.value.replace(/\s/g, '') : el.value;
+document.addEventListener('input', e => {
+  const el = e.target; if (!el.dataset || !el.dataset.m) return;
+  const pos = el.selectionStart == null ? el.value.length : el.selectionStart, before = el.value.slice(0, pos).replace(/[^\d.,-]/g, '').length;
+  const f = mIn(el.value); if (f === el.value) return;
+  el.value = f;
+  let i = 0, c = 0; while (i < f.length && c < before) { if (/[\d.,-]/.test(f[i])) c++; i++; }
+  try { el.setSelectionRange(i, i); } catch (x) {}
+}, true);
 const pad = n => String(n).padStart(2, '0');
 const dstr = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 const today = () => dstr(new Date());
@@ -618,35 +652,56 @@ function diffTxt(d) {
 }
 const pumpLabel = p => p ? pname(p) : 'pult tanlanmagan';
 
+/* matn hisobotni ilovada chek ko'rinishida chiqarish */
+function repView(t) {
+  const lines = String(t).split('\n'); let h = '', i = 0, head = true;
+  const isHead = x => { const y = x.replace(/^[^A-Za-z0-9\u0400-\u04FF']+/, ''); const base = y.split('(')[0]; return y && !y.includes(':') && /[A-Z]/.test(base) && base === base.toUpperCase(); };
+  const tot = k => /^(📊 )?UMUMIY|^Jami|^Kassada bo'lishi|Farq$|^Narx farqi jami|^Umumiy summa/.test(k);
+  for (const raw of lines) {
+    if (i++ === 0) { h += '<div class="rv-h">' + esc(raw) + '</div>'; continue; }
+    if (!raw.trim()) { head = false; continue; }
+    if (head) { h += '<div class="rv-m">' + esc(raw.replace(/ {2,}/g, ' · ')) + '</div>'; continue; }
+    if (isHead(raw)) { h += '<div class="rv-s">' + esc(raw) + '</div>'; continue; }
+    const k = raw.indexOf(': ');
+    if (k < 0) { h += '<div class="rv-t">' + esc(raw) + '</div>'; continue; }
+    const key = raw.slice(0, k).trim(), val = raw.slice(k + 2), cl = ['rv-r'];
+    if (tot(key)) cl.push('tot');
+    if (/kamomad|KAM QOLDI|^-\d/.test(val)) cl.push('neg');
+    if (/^ {2}/.test(raw)) cl.push('sub');
+    if (val.length > 30) cl.push('long');
+    h += '<div class="' + cl.join(' ') + '"><span>' + esc(key) + '</span><b>' + esc(val) + '</b></div>';
+  }
+  return h;
+}
 function repText(sh) {
   const c = calc(sh), S = st.settings, L = [], open = sh.status === 'open';
-  L.push((open ? 'X HISOBOT (oraliq, smena ochiq)' : 'Z HISOBOT (smena yopildi)') + (S.station ? ' - ' + S.station : ''));
+  L.push((open ? '🟡 X HISOBOT (oraliq, smena ochiq)' : '✅ Z HISOBOT (smena yopildi)') + (S.station ? ' - ' + S.station : ''));
   L.push('Sana: ' + dmy(sh.date) + '   Navbatchi: ' + (sh.attendant || '-'));
   L.push('Ochildi: ' + hm(sh.openedAt) + (sh.closedAt ? '   Yopildi: ' + dmy(dstr(new Date(sh.closedAt))) + ' ' + hm(sh.closedAt) : '   Hisobot vaqti: ' + hm(Date.now())));
-  L.push('', 'PULTLAR');
+  L.push('', '⛽ PULTLAR');
   c.groups.forEach(g => {
     const shown = g.ps.filter(p => has(p.start) || has(p.end));
     shown.forEach(p => L.push(pname(p) + ': ' + (has(p.start) ? l2(num(p.start)) : '?') + ' > ' + (has(p.end) ? l2(num(p.end)) : '?') + ' = ' + l2(p.ml) + ' ' + p.unit +
       (p.dl ? ', qarz -' + l2(p.dl) + ' ' + p.unit + ' = ' + l2(p.l) + ' ' + p.unit : '') + ' x ' + fmt(num(p.price)) + ' = ' + som(p.amt) + (p.bad ? " (ko'rsatkich xato, hisobga olinmadi)" : '')));
     if (shown.length > 1) L.push('  ' + g.k + ' jami (' + shown.map(p => p.name).join('+') + '): ' + l2(shown.reduce((a, p) => a + p.l, 0)) + ' ' + g.unit + ', ' + som(shown.reduce((a, p) => a + p.amt, 0)));
   });
-  L.push('UMUMIY: ' + unitTxt(c.byUnit) + ', ' + som(c.sales));
+  L.push('📊 UMUMIY: ' + unitTxt(c.byUnit) + ', ' + som(c.sales));
   if (c.debts.length) {
-    L.push('', 'QARZGA BERILDI');
+    L.push('', '📝 QARZGA BERILDI');
     c.debts.forEach(d => L.push((d.who || 'Ism yozilmagan') + ' (' + pumpLabel(d.p) + '): ' + som(d.s) + ' = ' + l2(d.l) + ' l'));
     L.push('Jami qarz: ' + som(c.debtSum));
   }
   if (c.rep.length) {
-    L.push('', 'QARZ QAYTARILDI');
+    L.push('', '↩️ QARZ QAYTARILDI');
     c.rep.forEach(r => L.push((r.who || 'Ism yozilmagan') + ' (' + pumpLabel(r.p) + '): ' + l2(r.l) + " l, to'landi " + som(r.paid) + (Math.round(r.gap) ? ', hozirgi narxda ' + som(r.now) + ', narx farqi ' + som(r.gap) : '')));
     if (Math.round(c.gap)) L.push('Narx farqi jami: ' + som(c.gap) + " (narx o'zgargani uchun, kassa kamomadi emas)");
   }
-  L.push('', "TO'LOV", 'Terminal: ' + som(c.card));
+  L.push('', "💳 TO'LOV", 'Terminal: ' + som(c.card));
   if (c.online) L.push("Click, Payme, o'tkazma: " + som(c.online));
   if (c.debt) L.push('Nasiya: ' + som(c.debt));
   const ex = (sh.expenses || []).filter(e => has(e.amount) || has(e.label));
-  if (ex.length) { L.push('', 'XARAJATLAR'); ex.forEach(e => L.push((e.label || 'Izohsiz') + ': ' + som(num(e.amount)))); L.push('Jami xarajat: ' + som(c.exp)); }
-  L.push('', 'KASSA');
+  if (ex.length) { L.push('', '🧾 XARAJATLAR'); ex.forEach(e => L.push((e.label || 'Izohsiz') + ': ' + som(num(e.amount)))); L.push('Jami xarajat: ' + som(c.exp)); }
+  L.push('', '💰 KASSA');
   if (num(sh.cashStart)) L.push("Boshlang'ich naqd: " + som(num(sh.cashStart)));
   L.push('Umumiy summa: ' + som(c.sales));
   if (c.repPaid) L.push('+ qaytgan qarz: ' + som(c.repPaid));
@@ -656,11 +711,11 @@ function repText(sh) {
   if (c.exp) L.push('- xarajat: ' + som(c.exp));
   L.push("Kassada bo'lishi kerak: " + som(c.expected));
   L.push('Sanalgan naqd: ' + (has(sh.cashCounted) ? som(num(sh.cashCounted)) : 'sanalmagan'));
-  L.push('Farq: ' + diffTxt(c.diff));
+  L.push((c.diff == null ? '' : Math.round(c.diff) < 0 ? '⚠️ ' : '✅ ') + 'Farq: ' + diffTxt(c.diff));
   const bal = c.bal.filter(b => Math.round(b.start * 100) || Math.round(b.give * 100) || Math.round(b.back * 100));
-  if (bal.length) { L.push('', "QARZ QOLDIG'I, LITR"); bal.forEach(b => L.push(b.k + ': boshida ' + l2(b.start) + (b.give ? ', berildi +' + l2(b.give) : '') + (b.back ? ', qaytdi -' + l2(b.back) : '') + ', qoldi ' + l2(b.end) + ' l')); }
+  if (bal.length) { L.push('', "📋 QARZ QOLDIG'I, LITR"); bal.forEach(b => L.push(b.k + ': boshida ' + l2(b.start) + (b.give ? ', berildi +' + l2(b.give) : '') + (b.back ? ', qaytdi -' + l2(b.back) : '') + ', qoldi ' + l2(b.end) + ' l')); }
   const tk = (S.tanks || []).map(t => ({ t, s: tankAt(t, open ? Infinity : (sh.closedAt || Infinity)) })).filter(x => x.s);
-  if (tk.length) { L.push('', "BO'CHKA QOLDIG'I (dastur hisobi)"); tk.forEach(x => L.push(tankLabel(x.t) + ': ' + l2(x.s.q) + ' l' + (x.s.pct != null ? ' (' + fmt(x.s.pct) + '%)' : '') + (x.s.low ? ', KAM QOLDI' : ''))); }
+  if (tk.length) { L.push('', "🛢 BO'CHKA QOLDIG'I (dastur hisobi)"); tk.forEach(x => L.push(tankLabel(x.t) + ': ' + l2(x.s.q) + ' l' + (x.s.pct != null ? ' (' + fmt(x.s.pct) + '%)' : '') + (x.s.low ? ', KAM QOLDI' : ''))); }
   if (has(sh.note)) L.push('', 'Izoh: ' + sh.note);
   return L.join('\n');
 }
@@ -1096,7 +1151,7 @@ function newHtml() {
     const prev = lcp(p.id);
     return '<div class="pump card"><div class="ph"><b>' + esc(p.name) + '</b><span>' + esc(p.fuel || 'pult') + '</span></div><div class="row2">' +
       '<label>Schetchik<input data-n="s.' + i + '" inputmode="decimal" value="' + esc(prev && has(prev.end) ? prev.end : '') + '"></label>' +
-      '<label>Narx, so\'m<input data-n="p.' + i + '" inputmode="decimal" value="' + esc(has(p.price) ? p.price : (prev && has(prev.price) ? prev.price : '')) + '"' + (has(p.price) && !isRole('admin') ? ' readonly title="Narxni menejer belgilaydi"' : '') + '></label></div></div>';
+      '<label>Narx, so\'m<input data-n="p.' + i + '" data-m="1" inputmode="decimal" value="' + esc(mIn(has(p.price) ? p.price : (prev && has(prev.price) ? prev.price : ''))) + '"' + (has(p.price) && !isRole('admin') ? ' readonly title="Narxni menejer belgilaydi"' : '') + '></label></div></div>';
   }).join('');
   const debts = fuels.map((k, i) => {
     const b = lb.find(x => x.k === k), v = b && Math.round(b.end * 100) ? String(+b.end.toFixed(2)).replace('.', ',') : '';
@@ -1106,7 +1161,7 @@ function newHtml() {
     '<form id="nf"><div class="card grid2" style="margin-top:14px">' +
     '<label>Sana<input type="date" id="nfDate" value="' + today() + '" required></label>' +
     '<label>Navbatchi<input id="nfName" list="att" autocomplete="off" value="' + esc((me() || {}).name || (lc ? lc.attendant : '')) + '" placeholder="Ismi"></label>' +
-    '<label class="full">Kassadagi boshlang\'ich naqd (bo\'lsa), so\'m<input id="nfCash" inputmode="decimal" placeholder="0"></label></div>' +
+    '<label class="full">Kassadagi boshlang\'ich naqd (bo\'lsa), so\'m<input id="nfCash" data-m="1" inputmode="decimal" placeholder="0"></label></div>' +
     '<h2>Pultlar</h2><div class="pumps">' + pumps + '</div>' +
     '<h2>Qarz qoldig\'i, litr</h2><div class="card grid2">' + debts + '<p class="note full" style="grid-column:1/-1;margin:0">Qarzga berilgan, hali qaytmagan litr. Oldingi smena yopilganda o\'zi hisoblanadi.</p></div>' +
     '<div class="act"><button class="pri">Smenani ochish</button></div></form><datalist id="att">' + atts + '</datalist>' +
@@ -1116,14 +1171,14 @@ function bindNew() {
   $('#app').onclick = e => { const b = e.target.closest('[data-open]'); if (b) go('tarix', b.dataset.open); };
   $('#nf').onsubmit = e => {
     e.preventDefault();
-    const S = st.settings, val = n => { const el = $('[data-n="' + n + '"]'); return el ? el.value.trim() : ''; };
+    const S = st.settings, val = n => { const el = $('[data-n="' + n + '"]'); return el ? vOf(el).trim() : ''; };
     const fuels = [...new Set(S.pumps.map(fkey))];
     const name = $('#nfName').value.trim();
     const sh = {
       id: newId(), status: 'open', date: $('#nfDate').value || today(), attendant: name, openedAt: Date.now(), closedAt: null,
       pumps: S.pumps.map((p, i) => ({ id: p.id, name: p.name, fuel: p.fuel, unit: p.unit || 'l', start: val('s.' + i), end: '', price: val('p.' + i) })),
       debtStart: Object.fromEntries(fuels.map((k, i) => [k, val('b.' + i)])),
-      debts: [], repaid: [], cashStart: $('#nfCash').value.trim(), card: '', cashCounted: '', expenses: [], note: ''
+      debts: [], repaid: [], cashStart: vOf($('#nfCash')).trim(), card: '', cashCounted: '', expenses: [], note: ''
     };
     st.shifts[sh.id] = sh;
     if (name && !S.attendants.includes(name)) { S.attendants.push(name); touch('settings'); }
@@ -1141,12 +1196,12 @@ function rowHtml(s) {
 function pumpOpts(sh, sel) { return '<option value="">Pult</option>' + (sh.pumps || []).map(p => '<option value="' + esc(p.id) + '"' + (p.id === sel ? ' selected' : '') + '>' + esc(pname(p)) + '</option>').join(''); }
 function debtRows(sh) {
   return (sh.debts || []).map((d, j) => '<div class="drow"><input data-f="d.' + j + '.who" placeholder="Kim" value="' + esc(d.who) + '" aria-label="Qarzdor"><select data-f="d.' + j + '.pump" aria-label="Pult">' + pumpOpts(sh, d.pump) + '</select><button class="x" type="button" data-dd="' + j + '" aria-label="Qarzni olib tashlash">×</button>' +
-    '<input class="w2" data-f="d.' + j + '.sum" inputmode="decimal" placeholder="Qarz summasi, so\'m" value="' + esc(d.sum) + '" aria-label="Qarz summasi"><small id="dl' + j + '"></small></div>').join('') ||
+    '<input class="w2" data-f="d.' + j + '.sum" data-m="1" inputmode="decimal" placeholder="Qarz summasi, so\'m" value="' + esc(mIn(d.sum)) + '" aria-label="Qarz summasi"><small id="dl' + j + '"></small></div>').join('') ||
     '<p class="note" style="margin:0 0 10px">Mijoz qarzga olsa, summasini yozing. Dastur uni o\'sha pult narxida litrga aylantirib, sotilgan litrdan ayiradi.</p>';
 }
 function repRows(sh) {
   return (sh.repaid || []).map((r, j) => '<div class="drow"><input data-f="r.' + j + '.who" placeholder="Kim" value="' + esc(r.who) + '" aria-label="Qarzdor"><select data-f="r.' + j + '.pump" aria-label="Pult">' + pumpOpts(sh, r.pump) + '</select><button class="x" type="button" data-dr="' + j + '" aria-label="Olib tashlash">×</button>' +
-    '<input data-f="r.' + j + '.l" inputmode="decimal" placeholder="Qarz litri" value="' + esc(r.l) + '" aria-label="Qarz litri"><input data-f="r.' + j + '.sum" inputmode="decimal" placeholder="To\'landi, so\'m" value="' + esc(r.sum) + '" aria-label="To\'langan summa"><small id="rl' + j + '"></small></div>').join('') ||
+    '<input data-f="r.' + j + '.l" inputmode="decimal" placeholder="Qarz litri" value="' + esc(r.l) + '" aria-label="Qarz litri"><input data-f="r.' + j + '.sum" data-m="1" inputmode="decimal" placeholder="To\'landi, so\'m" value="' + esc(mIn(r.sum)) + '" aria-label="To\'langan summa"><small id="rl' + j + '"></small></div>').join('') ||
     '<p class="note" style="margin:0 0 10px">Qarzdor pul olib kelsa, daftardagi litrini va to\'lagan summasini yozing. Narx o\'zgargan bo\'lsa, farq alohida chiqadi va kassa kamomadiga qo\'shilmaydi.</p>';
 }
 function formHtml(sh) {
@@ -1154,7 +1209,7 @@ function formHtml(sh) {
     '<div class="pump card"><div class="ph"><b>' + esc(p.name) + '</b><span>' + esc(p.fuel || 'pult') + '</span></div><div class="row3">' +
     '<label>Boshi<input data-f="p.' + i + '.start" inputmode="decimal" value="' + esc(p.start) + '"></label>' +
     '<label>Oxiri<input data-f="p.' + i + '.end" inputmode="decimal" value="' + esc(p.end) + '"></label>' +
-    '<label>Narx, so\'m<input data-f="p.' + i + '.price" inputmode="decimal" value="' + esc(p.price) + '"' + (isRole('admin') || !has(p.price) ? '' : ' readonly title="Narxni menejer belgilaydi"') + '></label></div><div class="pr" id="pr' + i + '"></div></div>').join('');
+    '<label>Narx, so\'m<input data-f="p.' + i + '.price" data-m="1" inputmode="decimal" value="' + esc(mIn(p.price)) + '"' + (isRole('admin') || !has(p.price) ? '' : ' readonly title="Narxni menejer belgilaydi"') + '></label></div><div class="pr" id="pr' + i + '"></div></div>').join('');
   const open = sh.status === 'open';
   const fuels = fuelsOf(sh);
   return '<section class="hero">' + PUMPSVG +
@@ -1165,13 +1220,13 @@ function formHtml(sh) {
     '<h2>Qarzga berildi</h2><div class="card"><div id="debtList">' + debtRows(sh) + '</div><button class="sec" id="addDebt" type="button" style="width:100%">Qarz qo\'shish</button></div>' +
     '<h2>Qarz qaytarildi</h2><div class="card"><div id="repList">' + repRows(sh) + '</div><button class="sec" id="addRep" type="button" style="width:100%">Qaytgan qarzni qo\'shish</button></div>' +
     '<h2>Terminal</h2><div class="card grid2">' +
-    '<label>Terminal summasi, so\'m<input data-f="card" inputmode="decimal" value="' + esc(sh.card) + '"></label>' +
-    (has(sh.online) ? '<label>Click, Payme, o\'tkazma<input data-f="online" inputmode="decimal" value="' + esc(sh.online) + '"></label>' : '') +
-    (has(sh.debt) ? '<label>Nasiya (eski usul)<input data-f="debt" inputmode="decimal" value="' + esc(sh.debt) + '"></label>' : '') + '</div>' +
+    '<label>Terminal summasi, so\'m<input data-f="card" data-m="1" inputmode="decimal" value="' + esc(mIn(sh.card)) + '"></label>' +
+    (has(sh.online) ? '<label>Click, Payme, o\'tkazma<input data-f="online" data-m="1" inputmode="decimal" value="' + esc(mIn(sh.online)) + '"></label>' : '') +
+    (has(sh.debt) ? '<label>Nasiya (eski usul)<input data-f="debt" data-m="1" inputmode="decimal" value="' + esc(mIn(sh.debt)) + '"></label>' : '') + '</div>' +
     '<h2>Xarajatlar</h2><div class="card"><div id="expList">' + expRows(sh) + '</div><button class="sec" id="addExp" type="button" style="width:100%">Xarajat qo\'shish</button></div>' +
     '<h2>Kassa</h2><div class="card grid2">' +
-    '<label>Boshlang\'ich naqd (bo\'lsa)<input data-f="cashStart" inputmode="decimal" value="' + esc(sh.cashStart) + '"></label>' +
-    '<label>Sanalgan naqd<input data-f="cashCounted" inputmode="decimal" value="' + esc(sh.cashCounted) + '" placeholder="Kassadagi pulni sanab yozing"></label>' +
+    '<label>Boshlang\'ich naqd (bo\'lsa)<input data-f="cashStart" data-m="1" inputmode="decimal" value="' + esc(mIn(sh.cashStart)) + '"></label>' +
+    '<label>Sanalgan naqd<input data-f="cashCounted" data-m="1" inputmode="decimal" value="' + esc(mIn(sh.cashCounted)) + '" placeholder="Kassadagi pulni sanab yozing"></label>' +
     '<p class="note full" style="grid-column:1/-1;margin:0" id="cashNote"></p>' +
     '<label>Sana<input type="date" data-f="date" value="' + esc(sh.date) + '"></label>' +
     '<label>Navbatchi<input data-f="attendant" list="att2" autocomplete="off" value="' + esc(sh.attendant) + '"></label>' +
@@ -1185,7 +1240,7 @@ function formHtml(sh) {
     (open && isRole('admin') ? '<div class="act" style="margin-top:10px"><button class="dng" id="delSh" type="button">Smenani o\'chirish</button></div>' : '');
 }
 function expRows(sh) {
-  return (sh.expenses || []).map((e, j) => '<div class="exp"><input data-f="e.' + j + '.label" placeholder="Izoh: nima uchun" value="' + esc(e.label) + '" aria-label="Xarajat izohi"><input data-f="e.' + j + '.amount" inputmode="decimal" placeholder="Summa" value="' + esc(e.amount) + '" aria-label="Xarajat summasi"><button class="x" type="button" data-del="' + j + '" aria-label="Xarajatni olib tashlash">×</button></div>').join('') ||
+  return (sh.expenses || []).map((e, j) => '<div class="exp"><input data-f="e.' + j + '.label" placeholder="Izoh: nima uchun" value="' + esc(e.label) + '" aria-label="Xarajat izohi"><input data-f="e.' + j + '.amount" data-m="1" inputmode="decimal" placeholder="Summa, so\'m" value="' + esc(mIn(e.amount)) + '" aria-label="Xarajat summasi"><button class="x" type="button" data-del="' + j + '" aria-label="Xarajatni olib tashlash">×</button></div>').join('') ||
     '<p class="note" style="margin:0 0 10px">Smena davomida kassadan chiqqan pulni izohi bilan yozing. U kassada bo\'lishi kerak bo\'lgan puldan ayriladi.</p>';
 }
 function outputs(sh) {
@@ -1247,9 +1302,9 @@ function setF(sh, f, v) {
 }
 function repModal(sh) {
   const m = $('#modal'), t = repText(sh);
-  m.innerHTML = '<div class="mbox" role="dialog" aria-modal="true"><h3>X hisobot</h3><p class="note" style="margin:0 0 10px">Oraliq hisobot: smena ochiq qoladi. Raqamlarni tekshiring, xato bo\'lsa to\'g\'rilang.</p><pre class="rep" id="mRep" style="max-height:52vh;overflow:auto"></pre>' +
+  m.innerHTML = '<div class="mbox" role="dialog" aria-modal="true"><h3>X hisobot</h3><p class="note" style="margin:0 0 10px">Oraliq hisobot: smena ochiq qoladi. Raqamlarni tekshiring, xato bo\'lsa to\'g\'rilang.</p><div class="rv" id="mRep" style="max-height:56vh;overflow:auto"></div>' +
     '<div class="act"><a class="btn sec" id="mTg" target="_blank" rel="noopener" href="https://t.me/">' + tgSvg + 'Telegram</a><button class="sec" id="mCopy">Nusxalash</button><button class="pri" id="mNo">Yopish</button></div></div>';
-  $('#mRep').textContent = t; m.hidden = false; $('#mNo').focus();
+  $('#mRep').innerHTML = repView(t); m.hidden = false; $('#mNo').focus();
   const close = () => { m.hidden = true; m.innerHTML = ''; };
   $('#mNo').onclick = close; m.onclick = e => { if (e.target === m) close(); };
   $('#mCopy').onclick = () => copy(t, 'X hisobot');
@@ -1260,11 +1315,11 @@ function bindForm(sh) {
   outputs(sh);
   app.oninput = e => {
     const f = e.target.dataset.f; if (!f) return;
-    setF(sh, f, e.target.value); outputs(sh); touch(sh.id);
+    setF(sh, f, vOf(e.target)); outputs(sh); touch(sh.id);
   };
   app.onchange = e => {
     const f = e.target.dataset.f;
-    if (f && e.target.tagName === 'SELECT') { setF(sh, f, e.target.value); outputs(sh); touch(sh.id); }
+    if (f && e.target.tagName === 'SELECT') { setF(sh, f, vOf(e.target)); outputs(sh); touch(sh.id); }
     if (f === 'attendant') { const n = e.target.value.trim(); if (n && !st.settings.attendants.includes(n)) { st.settings.attendants.push(n); touch('settings'); } }
   };
   const lists = [['#addExp', '#expList', 'expenses', expRows, { label: '', amount: '' }, 'del'], ['#addDebt', '#debtList', 'debts', debtRows, { who: '', pump: '', sum: '' }, 'dd'], ['#addRep', '#repList', 'repaid', repRows, { who: '', pump: '', l: '', sum: '' }, 'dr']];
@@ -1320,14 +1375,14 @@ function detailHtml(sh) {
   return '<section class="hero"><div class="meta"><span>' + esc(dmy(sh.date)) + ' · ' + esc(sh.attendant || '') + '</span>' + (sh.status === 'open' ? '<span class="tag">Smena ochiq</span>' : '<span>Yopilgan ' + esc(hm(sh.closedAt)) + '</span>') + '</div>' +
     '<span class="lbl">Umumiy summa</span><b class="big">' + esc(som(c.sales)) + '</b>' +
     '<div class="figs"><div><span>Sotildi</span><b>' + esc(unitTxt(c.byUnit)) + '</b></div><div><span>Terminal</span><b>' + esc(som(c.card + c.online)) + '</b></div><div class="' + (c.diff != null && Math.round(c.diff) < 0 ? 'hot' : '') + '"><span>Farq</span><b>' + esc(c.diff == null ? 'sanalmagan' : (Math.round(c.diff) > 0 ? '+' : '') + fmt(Math.round(c.diff))) + '</b></div></div></section>' +
-    '<h2>Hisobot matni</h2><pre class="rep" id="repTxt"></pre>' +
+    '<h2>Hisobot</h2><div class="rv card" id="repTxt"></div>' +
     '<div class="act"><a class="btn pri" id="dTg" target="_blank" rel="noopener" href="https://t.me/">' + tgSvg + 'Telegramga yuborish</a><button class="sec" id="dCopy">Nusxalash</button><button class="sec" id="dFile">Faylga saqlash</button></div>' +
     '<p class="note">' + (sh.tgSentAt ? 'Telegramga yuborilgan: ' + esc(dmy(dstr(new Date(sh.tgSentAt)))) + ' ' + esc(hm(sh.tgSentAt)) + '.' : tgReady() ? 'Tugma hisobotni botingiz orqali to\'g\'ridan-to\'g\'ri yuboradi.' : 'Telegram ochiladi: o\'zingizning yoki guruh chatini tanlab, yuborishni bosing.') + '</p>' +
     '<div class="act" style="margin-top:10px">' + (isRole('admin') ? '<button class="sec" id="dEdit">Tahrirlash</button>' : '') + '<button class="sec" id="dBack">Tarixga qaytish</button>' + (isRole('admin') ? '<button class="dng" id="dDel">O\'chirish</button>' : '') + '</div>';
 }
 function bindDetail(sh) {
   const app = $('#app'); app.onclick = null; app.oninput = null;
-  $('#repTxt').textContent = repText(sh);
+  $('#repTxt').innerHTML = repView(repText(sh));
   tgButton($('#dTg'), () => repText(sh), () => sendShift(sh));
   $('#dCopy').onclick = () => copy(repText(sh), 'Smena hisoboti');
   $('#dFile').onclick = () => saveFile('smena-' + sh.date + '.txt', repText(sh));
@@ -1380,7 +1435,7 @@ function repHtml() {
 }
 function monthText(ym) {
   const T = monthData(ym), L = [];
-  L.push('OYLIK HISOBOT: ' + monthName(ym) + (st.settings.station ? ' - ' + st.settings.station : ''));
+  L.push('📅 OYLIK HISOBOT: ' + monthName(ym) + (st.settings.station ? ' - ' + st.settings.station : ''));
   L.push('Smenalar: ' + T.n + ' ta', 'Umumiy summa: ' + som(T.sales), 'Sotildi: ' + unitTxt(T.byUnit), '');
   Object.entries(T.fuels).filter(([, f]) => f.l).sort((a, b) => b[1].amt - a[1].amt).forEach(([k, f]) => L.push(k + ': ' + l2(f.l) + ' ' + f.unit + ', ' + som(f.amt)));
   L.push('', 'Naqd: ' + som(T.cash), 'Terminal: ' + som(T.card));
@@ -1389,7 +1444,7 @@ function monthText(ym) {
   if (T.rep) L.push('Qaytgan qarz: ' + som(T.rep));
   if (Math.round(T.gap)) L.push('Narx farqi jami: ' + som(T.gap));
   if (T.exp) L.push('Xarajatlar: ' + som(T.exp));
-  L.push('Naqd farqi jami: ' + diffTxt(T.diff), '', 'KUNLAR');
+  L.push('Naqd farqi jami: ' + diffTxt(T.diff), '', '📆 KUNLAR');
   Object.values(T.days).sort((a, b) => a.date.localeCompare(b.date)).forEach(x => L.push(dmy(x.date) + ' ' + (x.who.join(', ') || '-') + ': ' + som(x.sales) + (x.counted ? ', farq ' + fmt(Math.round(x.diff)) : '')));
   return L.join('\n');
 }
@@ -1587,7 +1642,7 @@ function narxHtml() {
   const cur = k => { const p = S.pumps.find(x => fkey(x) === k && has(x.price)); return p ? p.price : ''; };
   const log = (S.priceLog || []).slice(-20).reverse();
   return hero('Narxlar', '<p>Yoqilg\'i narxini shu yerda belgilang. Yangi narx keyingi ochiladigan smenadan qo\'llanadi.</p>') +
-    '<h2>Joriy narxlar, so\'m</h2><div class="card grid2">' + fuels.map((k, i) => '<label>' + esc(k) + ' (' + esc(S.pumps.filter(p => fkey(p) === k).map(p => p.name).join(', ')) + '-pult)<input data-fp="' + i + '" inputmode="decimal" value="' + esc(cur(k)) + '"></label>').join('') +
+    '<h2>Joriy narxlar, so\'m</h2><div class="card grid2">' + fuels.map((k, i) => '<label>' + esc(k) + ' (' + esc(S.pumps.filter(p => fkey(p) === k).map(p => p.name).join(', ')) + '-pult)<input data-fp="' + i + '" data-m="1" inputmode="decimal" value="' + esc(mIn(cur(k))) + '"></label>').join('') +
     '<button class="pri full" id="nSave" style="grid-column:1/-1">Narxlarni saqlash</button>' +
     (openShift() ? '<p class="note full" style="grid-column:1/-1;margin:0">Hozir smena ochiq. U eski narxda yopiladi, yangi narx keyingi smenadan boshlanadi.</p>' : '') + '</div>' +
     '<h2>Narx o\'zgarishlari</h2>' + (log.length ? '<div class="card"><table><thead><tr><th>Sana</th><th>Yoqilg\'i</th><th class="n">Eski</th><th class="n">Yangi</th></tr></thead><tbody>' +
@@ -1599,7 +1654,7 @@ function bindNarx() {
     const S = st.settings, fuels = [...new Set(S.pumps.map(fkey))]; let n = 0;
     S.priceLog = S.priceLog || [];
     $$('[data-fp]').forEach(el => {
-      const k = fuels[+el.dataset.fp], v = el.value.trim(); if (!has(v)) return;
+      const k = fuels[+el.dataset.fp], v = vOf(el).trim(); if (!has(v)) return;
       const ps = S.pumps.filter(p => fkey(p) === k), old = (ps.find(p => has(p.price)) || {}).price || '';
       if (num(old) === num(v) && has(old)) return;
       ps.forEach(p => p.price = v); S.priceLog.push({ at: Date.now(), fuel: k, old, new: v, by: (me() || {}).name || '' }); n++;
@@ -1874,7 +1929,7 @@ function setHtml() {
     '<h2>Pultlar</h2><div class="card"><div id="pl">' + S.pumps.map((p, i) =>
       '<div class="srow"><label>Nomi<input data-s="p.' + i + '.name" value="' + esc(p.name) + '"></label><label class="w2">Yoqilg\'i<input data-s="p.' + i + '.fuel" value="' + esc(p.fuel) + '" placeholder="AI-80, propan…"></label>' +
       '<label>Birlik<select data-s="p.' + i + '.unit">' + units.map(u => '<option' + (u === (p.unit || 'l') ? ' selected' : '') + '>' + u + '</option>').join('') + '</select></label>' +
-      '<label class="w2">Narx, so\'m<input data-s="p.' + i + '.price" inputmode="decimal" value="' + esc(p.price) + '"></label>' +
+      '<label class="w2">Narx, so\'m<input data-s="p.' + i + '.price" data-m="1" inputmode="decimal" value="' + esc(mIn(p.price)) + '"></label>' +
       '<button class="x" data-dp="' + i + '" aria-label="Pultni olib tashlash">×</button></div>').join('') + '</div>' +
       '<button class="sec" id="addP" style="width:100%">Pult qo\'shish</button><p class="note">Narx smena ichida ham o\'zgartiriladi. Bu yerdagi narx faqat oldingi smenada narx bo\'lmaganda olinadi. Bir xil yoqilg\'i yozilgan pultlar (masalan, AI-92) hisobotda alohida va birga qo\'shib ko\'rsatiladi.</p></div>' +
     '<h2>Navbatchilar</h2><div class="card"><div class="chips">' + (S.attendants.map((a, i) => '<span class="chip">' + esc(a) + '<button data-da="' + i + '" aria-label="Olib tashlash">×</button></span>').join('') || '<span class="note" style="margin:0">Hali yo\'q. Smena ochilganda ism o\'zi qo\'shiladi.</span>') + '</div>' +
@@ -2080,7 +2135,7 @@ function bindSet() {
   const onS = e => {
     const f = e.target.dataset.s; if (!f) return;
     const a = f.split('.');
-    if (a[0] === 'p') S.pumps[+a[1]][a[2]] = e.target.value; else S[a[0]] = e.target.value;
+    if (a[0] === 'p') S.pumps[+a[1]][a[2]] = vOf(e.target); else S[a[0]] = vOf(e.target);
     touch('settings');
   };
   app.oninput = onS; app.onchange = onS;

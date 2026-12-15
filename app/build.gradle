@@ -10,8 +10,8 @@ android {
         applicationId 'uz.zapravka.kassa'
         minSdk 23
         targetSdk 34
-        versionCode 4
-        versionName '2.4'
+        versionCode 5
+        versionName '2.5'
     }
 
     // Har safar bir xil kalit: yangi APK telefondagi eski ilova ustidan o'rnatiladi

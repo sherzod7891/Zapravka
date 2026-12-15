@@ -61,21 +61,16 @@ jobs:
         if: env.SKIP != '1'
         run: |
           cd "$PROJ"
-          gradle --no-daemon assembleDebug
+          # faqat Zapravka kassa ilovasi yig'iladi ("Telefon server" ilovasi endi chiqarilmaydi)
+          gradle --no-daemon :app:assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/zapravka-kassa.apk"
-          # "Telefon server" ilovasi (telefonni serverga aylantiradi)
-          if [ -f telefon-server/build/outputs/apk/debug/telefon-server-debug.apk ]; then
-            cp telefon-server/build/outputs/apk/debug/telefon-server-debug.apk "$GITHUB_WORKSPACE/telefon-server.apk"
-          fi
 
       - name: APKni saqlash (Actions sahifasida)
         if: env.SKIP != '1'
         uses: actions/upload-artifact@v4
         with:
           name: zapravka-kassa-apk
-          path: |
-            zapravka-kassa.apk
-            telefon-server.apk
+          path: zapravka-kassa.apk
           if-no-files-found: warn
 
       - name: APKni Releases bo'limiga qo'yish
@@ -85,6 +80,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete apk --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
-          files="zapravka-kassa.apk"
-          [ -f telefon-server.apk ] && files="$files telefon-server.apk"
-          gh release create apk $files --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Zapravka kassasi APK" --notes "Oxirgi yig'ilgan ilovalar. zapravka-kassa.apk: kassa ilovasi. telefon-server.apk: telefonni serverga aylantiradigan ilova (tizim admini bergan token va kod bilan ulanadi)."
+          gh release create apk zapravka-kassa.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Zapravka kassasi APK" --notes "Oxirgi yig'ilgan Zapravka kassa ilovasi (zapravka-kassa.apk)."
