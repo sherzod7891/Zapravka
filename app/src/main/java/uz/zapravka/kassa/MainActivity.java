@@ -22,6 +22,9 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -120,7 +123,7 @@ public class MainActivity extends Activity {
             String mode = prefs.getString("mode", "");
             String server = prefs.getString("server", "");
             if (mode.equals("server") && !server.isEmpty()) web.loadUrl(server);
-            else if (mode.equals("local")) web.loadUrl(LOCAL);
+            else if (mode.equals("local")) { web.loadUrl(LOCAL); if (!prefs.getBoolean("stayLocal", false)) autoMove(0); }
             else startFind(); // birinchi ochilish: serverni o'zi qidirib, topsa o'zi ulanadi
         }
     }
@@ -148,6 +151,36 @@ public class MainActivity extends Activity {
                 android.widget.Toast.makeText(this, "Serverga ulandi: " + Uri.parse(h.url).getHost(), android.widget.Toast.LENGTH_SHORT).show();
             });
         }, "find").start();
+    }
+
+    /** Shu telefonda saqlangan ma'lumot: serverga o'tganda sahifa uni bir marta olib, serverga yuklaydi. */
+    File moveFile() { return new File(getFilesDir(), "kochirish.json"); }
+
+    /**
+     * "Faqat shu telefonda" rejimidagi kassa asosiy server ishlayotganini ko'rsa, o'zi serverga o'tadi.
+     * Telefondagi ma'lumot (smenalar, kirimlar, xodimlar) faylga olinadi, server sahifasi uni serverga yuklaydi.
+     */
+    void autoMove(final int tries) {
+        new Thread(() -> {
+            JSONObject h = Finder.health(Finder.MAIN_SERVER, 8000);
+            if (h == null || !h.optBoolean("app", false)) return;
+            runOnUiThread(() -> {
+                if (!current.startsWith(LOCAL) || !prefs.getString("mode", "").equals("local")) return;
+                web.evaluateJavascript("(function(){try{return (Object.keys(st.shifts).length||Object.keys(st.kirim).length||(st.settings.users||[]).length)?backup():'-'}catch(e){return ''}})()", v -> {
+                    String data = "";
+                    try { data = new JSONArray("[" + v + "]").optString(0, ""); } catch (Exception e) { data = ""; }
+                    if (data.isEmpty()) { if (tries < 5) web.postDelayed(() -> autoMove(tries + 1), 2000); return; }
+                    if (!data.equals("-")) {
+                        try (FileOutputStream o = new FileOutputStream(moveFile())) { o.write(data.getBytes(StandardCharsets.UTF_8)); }
+                        catch (Exception e) { return; } // yozib bo'lmasa, ma'lumot yo'qolmasin deb o'tmaymiz
+                    }
+                    prefs.edit().putString("mode", "server").putString("server", Finder.MAIN_SERVER).putString("group", h.optString("group", "")).apply();
+                    web.clearHistory();
+                    web.loadUrl(Finder.MAIN_SERVER);
+                    android.widget.Toast.makeText(this, "Serverga ulandi: " + Uri.parse(Finder.MAIN_SERVER).getHost(), android.widget.Toast.LENGTH_SHORT).show();
+                });
+            });
+        }, "move").start();
     }
 
     /** Server shu telefonda (127.0.0.1) bo'lsa va javob bermasa, "Telefon server" ilovasini ochib serverni yoqtiradi. */
@@ -334,7 +367,7 @@ public class MainActivity extends Activity {
         public void useLocal() {
             runOnUiThread(() -> {
                 if (!current.startsWith(START)) return;
-                prefs.edit().putString("mode", "local").apply();
+                prefs.edit().putString("mode", "local").putBoolean("stayLocal", true).apply();
                 web.loadUrl(LOCAL);
             });
         }
@@ -370,6 +403,33 @@ public class MainActivity extends Activity {
             });
             synchronized (lock) { try { lock.wait(1500); } catch (InterruptedException e) { /* */ } }
             return started[0] ? "ok" : "none";
+        }
+
+        /** Telefonda qolgan, serverga hali yuklanmagan ma'lumot (bo'lmasa bo'sh). Faqat ulangan server sahifasiga beriladi. */
+        @JavascriptInterface
+        public String pendingMove() {
+            if (!onServerPage()) return "";
+            File f = moveFile();
+            if (!f.exists() || f.length() > 30_000_000L) return "";
+            try (FileInputStream in = new FileInputStream(f)) {
+                ByteArrayOutputStream b = new ByteArrayOutputStream();
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+                return new String(b.toByteArray(), StandardCharsets.UTF_8);
+            } catch (Exception e) { return ""; }
+        }
+
+        /** Ma'lumot serverga yuklangach, telefondagi nusxa olib tashlanadi. */
+        @JavascriptInterface
+        public void movedDone() {
+            if (!onServerPage()) return;
+            File f = moveFile();
+            if (f.exists()) {
+                File keep = new File(getFilesDir(), "kochirilgan.json"); // ehtiyot nusxa
+                keep.delete();
+                f.renameTo(keep);
+            }
         }
 
         /** Yangi server sahifasi oldingi serverdan olib o'tilgan narsalarni bir marta oladi. */

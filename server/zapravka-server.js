@@ -30,7 +30,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 
-const VERSION = '2.1';
+const VERSION = '2.4';
 /* buyruq qatori: node zapravka-server.js [port] [--join MANZIL --token TOKEN --code KOD] [--name "NOM"] [--url OMMAVIY_MANZIL] [--leave] */
 const ARGS = (() => {
   const a = process.argv.slice(2), o = {};
@@ -153,6 +153,21 @@ function saveTg() { writeJson(TG_FILE, tgc); }
 const sha = s => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
 function pinHash(pin, salt) { let h = sha(salt + ':' + pin); for (let i = 0; i < 2000; i++) h = sha(salt + h); return h; }
 const pinOk = p => typeof p === 'string' && /^\d{4,8}$/.test(p);
+/* login va parol: yangi xodimlar login (3-32: lotin harf, raqam, nuqta, pastki chiziq) va kamida 6 belgili parol bilan kiradi.
+   Eski xodimlarda login bo'lmasa, ismi login o'rnida ishlaydi va eski PIN kodi parol bo'lib qoladi */
+const passOk = p => typeof p === 'string' && p.length >= 6 && p.length <= 64;
+const normLogin = x => String(x || '').trim().toLowerCase();
+const loginOk = x => /^[a-z0-9._]{3,32}$/.test(x);
+const nameKey = u => String(u.name || '').trim().toLowerCase();
+function loginTaken(list, login, exceptId) { return list.some(u => u.id !== exceptId && (normLogin(u.login) === login || (!u.login && nameKey(u) === login))); }
+function findByLogin(list, ident) {
+  const k = normLogin(ident);
+  if (!k) return [];
+  const a = list.filter(u => normLogin(u.login) === k);
+  return a.length ? a : list.filter(u => !u.login && nameKey(u) === k);
+}
+const LOGIN_ERR = 'Login 3-32 belgi bo\'lsin: lotin harflari, raqam, nuqta yoki pastki chiziq';
+const PASS_ERR = 'Parol kamida 6 belgi bo\'lsin';
 const rnd = n => crypto.randomBytes(n).toString('hex');
 function sameHex(a, b) { try { const x = Buffer.from(String(a), 'hex'), y = Buffer.from(String(b), 'hex'); return x.length === y.length && x.length > 0 && crypto.timingSafeEqual(x, y); } catch (e) { return false; } }
 
@@ -160,7 +175,7 @@ function sameHex(a, b) { try { const x = Buffer.from(String(a), 'hex'), y = Buff
 const doc = id => db.docs[id] && db.docs[id].data;
 const settings = () => doc('settings') || { users: [] };
 const usersAll = () => Array.isArray(settings().users) ? settings().users : [];
-const pub = u => ({ id: u.id, name: u.name, role: u.role, status: u.status, createdAt: u.createdAt });
+const pub = u => ({ id: u.id, name: u.name, login: u.login || '', role: u.role, status: u.status, createdAt: u.createdAt });
 function stripDoc(id, d) {
   if (d && db.sent[id] && id !== 'settings') return { ...d, tgSentAt: db.sent[id] };
   if (id !== 'settings' || !d) return d;
@@ -279,10 +294,15 @@ function mergeUsers(incoming, stored, actor, removed) {
     let salt = old && old.salt, hash = old && old.hash;
     if (typeof u.hash === 'string' && /^[a-f0-9]{64}$/.test(u.hash) && typeof u.salt === 'string' && /^[a-f0-9]{8,64}$/.test(u.salt)) { salt = u.salt; hash = u.hash; }
     if (!name || !salt || !hash) continue;
-    out.push({ id: u.id, name, role, status, salt, hash, createdAt: u.createdAt || (old && old.createdAt) || Date.now() });
+    let login = 'login' in u ? normLogin(u.login) : normLogin(old && old.login);
+    if (login && !loginOk(login)) login = normLogin(old && old.login);
+    const nu = { id: u.id, name, role, status, salt, hash, createdAt: u.createdAt || (old && old.createdAt) || Date.now() };
+    if (login) nu.login = login;
+    out.push(nu);
   }
   const del = new Set(Array.isArray(removed) ? removed.map(String) : []);
   for (const u of stored) if (!seen.has(u.id) && !del.has(u.id)) out.push(u);
+  for (const u of out) if (u.login && loginTaken(out, u.login, u.id)) return { error: 'Bu login band: ' + u.login };
   if (!out.some(u => u.role === 'admin' && u.status === 'active')) return { error: 'Kamida bitta faol tizim admini qolishi kerak' };
   if (!out.some(u => u.id === actor.id && u.role === 'admin' && u.status === 'active')) return { error: 'O\'zingizni admin ro\'yxatidan chiqarib bo\'lmaydi' };
   return { users: out };
@@ -935,7 +955,7 @@ async function api(req, res, url) {
   const m = req.method;
   if (m === 'GET' && p === 'public') {
     const list = usersAll();
-    return send(res, 200, { hasUsers: list.length > 0, needCode: PUBLIC && !list.length, users: list.filter(u => u.status === 'active').map(pub), station: settings().station || '', version: VERSION, app: !!appHtml(), joining: joinWait(), server: { id: peer.id, name: peer.name }, servers: clientServers() });
+    return send(res, 200, { hasUsers: list.length > 0, needCode: PUBLIC && !list.length, station: settings().station || '', version: VERSION, app: !!appHtml(), joining: joinWait(), server: { id: peer.id, name: peer.name }, servers: clientServers() });
   }
   /* group: bitta tizimdagi serverlarning umumiy belgisi (kalitning o'zi emas). Kassa ilovasi o'z tizimining serverini shu bilan taniydi */
   if (m === 'GET' && p === 'health') return send(res, 200, { ok: !joinWait(), version: VERSION, app: !!appHtml(), docs: Object.keys(db.docs).length, id: peer.id, server: peer.name, blocked: !!peer.blocked, ready: !joinWait(), group: peer.cluster ? sha('group:' + peer.cluster).slice(0, 16) : '' });
@@ -948,9 +968,13 @@ async function api(req, res, url) {
     const ce = codeOk(req, b.code);
     if (ce) return send(res, 403, { error: ce });
     const name = String(b.name || '').trim().slice(0, 80);
-    if (!name || !pinOk(b.pin)) return send(res, 400, { error: 'Ism va 4-8 raqamli PIN kerak' });
+    const login = normLogin(b.login), newWay = b.password !== undefined, pw = newWay ? b.password : b.pin;
+    if (!name) return send(res, 400, { error: 'Ismingizni yozing' });
+    if (newWay && !loginOk(login)) return send(res, 400, { error: LOGIN_ERR });
+    if (newWay ? !passOk(pw) : !pinOk(pw)) return send(res, 400, { error: newWay ? PASS_ERR : 'Ism va 4-8 raqamli PIN kerak' });
     const salt = rnd(16);
-    const u = { id: 'u-' + rnd(6), name, role: 'admin', status: 'active', salt, hash: pinHash(b.pin, salt), createdAt: Date.now() };
+    const u = { id: 'u-' + rnd(6), name, role: 'admin', status: 'active', salt, hash: pinHash(pw, salt), createdAt: Date.now() };
+    if (newWay) u.login = login;
     const base = b.settings && typeof b.settings === 'object' ? b.settings : {};
     putDoc('settings', { ...base, ...(settings()), users: [u], updatedAt: Date.now() });
     setupDone();
@@ -969,7 +993,13 @@ async function api(req, res, url) {
     let n = 0;
     for (const s of o.shifts) if (s && typeof s.id === 'string' && ID_RE.test(s.id) && s.id !== 'settings' && !s.id.startsWith('k-')) { delete db.owner[s.id]; putDoc(s.id, s); n++; }
     for (const k of Array.isArray(o.kirim) ? o.kirim : []) if (k && typeof k.id === 'string' && /^k-/.test(k.id) && ID_RE.test(k.id)) putDoc(k.id, k);
-    putDoc('settings', { ...o.settings, users: good.map(u => ({ id: u.id, name: String(u.name || '').slice(0, 80), role: u.role, status: ['active', 'pending', 'blocked'].includes(u.status) ? u.status : 'active', salt: u.salt, hash: u.hash, createdAt: u.createdAt || Date.now() })), updatedAt: Date.now() });
+    const seenLogin = new Set();
+    putDoc('settings', { ...o.settings, users: good.map(u => {
+      const x = { id: u.id, name: String(u.name || '').slice(0, 80), role: u.role, status: ['active', 'pending', 'blocked'].includes(u.status) ? u.status : 'active', salt: u.salt, hash: u.hash, createdAt: u.createdAt || Date.now() };
+      const l = normLogin(u.login);
+      if (loginOk(l) && !seenLogin.has(l)) { seenLogin.add(l); x.login = l; }
+      return x;
+    }), updatedAt: Date.now() });
     console.log('Zaxira yuklandi: ' + n + ' ta smena');
     setupDone();
     return send(res, 200, { ok: true, shifts: n });
@@ -977,39 +1007,71 @@ async function api(req, res, url) {
   if (m === 'POST' && p === 'register') {
     const b = await readBody(req, 10000);
     const name = String(b.name || '').trim().slice(0, 80);
+    const login = normLogin(b.login), newWay = b.password !== undefined, pw = newWay ? b.password : b.pin;
     if (!usersAll().length) return send(res, 409, { error: 'Avval tizim adminini yarating' });
-    if (!name || !pinOk(b.pin)) return send(res, 400, { error: 'Ism va 4-8 raqamli PIN kerak' });
+    if (!name) return send(res, 400, { error: 'Ismingizni yozing' });
+    if (newWay && !loginOk(login)) return send(res, 400, { error: LOGIN_ERR });
+    if (newWay ? !passOk(pw) : !pinOk(pw)) return send(res, 400, { error: newWay ? PASS_ERR : 'Ism va 4-8 raqamli PIN kerak' });
     if (!['operator', 'manager', 'accountant', 'director'].includes(b.role)) return send(res, 400, { error: 'Lavozim noto\'g\'ri' });
     const list = usersAll();
-    if (list.some(u => u.name.toLowerCase() === name.toLowerCase())) return send(res, 409, { error: 'Bu ism bilan xodim bor' });
+    if (newWay && loginTaken(list, login)) return send(res, 409, { error: 'Bu login band, boshqasini tanlang' });
+    if (!newWay && list.some(u => nameKey(u) === name.toLowerCase())) return send(res, 409, { error: 'Bu ism bilan xodim bor' });
     if (list.filter(u => u.status === 'pending').length >= 20) return send(res, 429, { error: 'Tasdiq kutayotganlar juda ko\'p. Admin avval ularni ko\'rib chiqsin' });
     const rip = clientIp(req), now = Date.now(), rr = (regs.get(rip) || []).filter(t => now - t < 3600e3);
     if (rr.length >= 5) return send(res, 429, { error: 'Bu manzildan ko\'p so\'rov keldi. Bir soatdan keyin urinib ko\'ring' });
     rr.push(now); regs.set(rip, rr);
     if (regs.size > 5000) for (const [k, v] of regs) if (!v.some(t => now - t < 3600e3)) regs.delete(k);
     const salt = rnd(16);
-    setUsers([...list, { id: 'u-' + rnd(6), name, role: b.role, status: 'pending', salt, hash: pinHash(b.pin, salt), createdAt: Date.now() }]);
+    const nu = { id: 'u-' + rnd(6), name, role: b.role, status: 'pending', salt, hash: pinHash(pw, salt), createdAt: Date.now() };
+    if (newWay) nu.login = login;
+    setUsers([...list, nu]);
     return send(res, 200, { ok: true });
   }
   if (m === 'POST' && p === 'login') {
     const b = await readBody(req, 10000);
-    const id = String(b.id || '');
+    const byId = b.login === undefined;
+    const key = byId ? String(b.id || '') : normLogin(b.login);
+    const pw = b.password !== undefined ? b.password : b.pin;
     const ip = clientIp(req);
-    const wait = Math.max(locked('u:' + id), locked('ip:' + ip));
+    const wait = Math.max(locked('u:' + key), locked('ip:' + ip));
     if (wait) return send(res, 429, { error: 'Ko\'p marta xato kiritildi. ' + waitTxt(wait) + ' keyin urinib ko\'ring.' });
-    const u = usersAll().find(x => x.id === id);
-    if (u && u.status === 'active' && typeof b.pin === 'string' && sameHex(pinHash(b.pin, u.salt), u.hash)) {
-      fails.delete('u:' + id);
+    const cands = byId ? usersAll().filter(x => x.id === key) : findByLogin(usersAll(), key);
+    const u = typeof pw === 'string' && pw ? cands.find(x => sameHex(pinHash(pw, x.salt), x.hash)) : null;
+    if (u && u.status === 'active') {
+      fails.delete('u:' + key);
       return send(res, 200, { token: newSession(u.id), user: pub(u) });
     }
-    failed('u:' + id, 3600e3); failed('ip:' + ip);
-    return send(res, 401, { error: 'PIN noto\'g\'ri.' });
+    if (u) return send(res, 403, { error: u.status === 'pending' ? 'Tizim admini hali tasdiqlamagan. Tasdiqlangach kira olasiz.' : 'Hisobingiz bloklangan. Tizim adminiga murojaat qiling.' });
+    failed('u:' + key, 3600e3); failed('ip:' + ip);
+    return send(res, 401, { error: byId ? 'PIN noto\'g\'ri.' : 'Login yoki parol noto\'g\'ri.' });
   }
 
   const a = auth(req);
   if (!a) return send(res, 401, { error: 'Qaytadan kiring' });
   const me = a.user;
 
+  if (m === 'POST' && p === 'account') {
+    const b = await readBody(req, 10000);
+    const w = locked('acc:' + me.id);
+    if (w) return send(res, 429, { error: 'Ko\'p marta xato kiritildi. ' + waitTxt(w) + ' keyin urinib ko\'ring.' });
+    if (typeof b.password !== 'string' || !sameHex(pinHash(b.password, me.salt), me.hash)) { failed('acc:' + me.id, 3600e3); return send(res, 403, { error: 'Hozirgi parol noto\'g\'ri' }); }
+    fails.delete('acc:' + me.id);
+    const list = usersAll(), nu = { ...me };
+    if (b.login !== undefined) {
+      const l = normLogin(b.login);
+      if (!loginOk(l)) return send(res, 400, { error: LOGIN_ERR });
+      if (loginTaken(list, l, me.id)) return send(res, 409, { error: 'Bu login band, boshqasini tanlang' });
+      nu.login = l;
+    }
+    let token = '';
+    if (b.newPassword !== undefined) {
+      if (!passOk(b.newPassword)) return send(res, 400, { error: PASS_ERR });
+      nu.salt = rnd(16); nu.hash = pinHash(b.newPassword, nu.salt);
+    }
+    setUsers(list.map(x => x.id === me.id ? nu : x));
+    if (nu.hash !== me.hash) { dropSessionsOf(me.id); sentIds.delete(a.key); token = newSession(me.id); }
+    return send(res, 200, { ok: true, user: pub(nu), token });
+  }
   if (m === 'POST' && p === 'logout') { sessions[a.key].off = true; sentIds.delete(a.key); saveSessions(); return send(res, 200, { ok: true }); }
   if (m === 'GET' && p === 'changes') {
     const r = changes(Number(url.searchParams.get('since') || 0), me, a.key);

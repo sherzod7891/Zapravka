@@ -101,6 +101,14 @@ nav a{flex:1 0 74px;position:relative}
 .hr{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
 #who{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;flex-wrap:wrap;justify-content:flex-end}
 .lo{min-height:34px;padding:4px 12px;font-size:14px;background:var(--soft);color:var(--ink)}
+.pw{position:relative;display:block}
+.pw input{padding-right:52px}
+.eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);min-height:40px;min-width:44px;padding:0;background:transparent;color:var(--mut)}
+.eye svg{width:22px;height:22px}
+.eye.on{color:var(--acc)}
+.link{background:transparent;color:var(--acc);padding:4px 6px;min-height:40px;text-decoration:underline;text-underline-offset:3px}
+.alink{text-align:center;margin:14px 0 0;color:var(--mut);font-size:15px}
+
 .urow>div:first-child{display:flex;flex-direction:column}
 .urow select{flex:1 1 160px}
 nav a{color:var(--heroInk);opacity:.7;text-decoration:none;font-size:13px;font-weight:600;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 2px;border-radius:12px;min-height:50px;justify-content:center}
@@ -349,6 +357,7 @@ const ICONS = {
 };
 const users = () => st.settings.users || (st.settings.users = []);
 const MEK = 'zapravka.me', LOCK = 'zapravka.lock';
+let loginAsked = false;
 let meId = null;
 try { const m = JSON.parse(localStorage.getItem(MEK) || 'null'); if (m && m.until > Date.now()) meId = m.id; } catch (e) {}
 function me() { const u = meId && users().find(x => x.id === meId); return u && u.status === 'active' ? u : null; }
@@ -359,101 +368,205 @@ function logout() {
   meId = null; try { localStorage.removeItem(MEK); } catch (e) {} authMode = 'login'; location.hash = ''; render();
 }
 let authMode = 'login', cloudReady = true;
+/* login va parol: yangi xodimlar login va kamida 6 belgili parol bilan kiradi.
+   Eski xodimlarda login bo'lmasa, ismi login o'rnida, eski PIN kodi parol o'rnida ishlaydi */
+const passOk = p => typeof p === 'string' && p.length >= 6 && p.length <= 64;
+const normLogin = x => String(x || '').trim().toLowerCase();
+const loginOk = x => /^[a-z0-9._]{3,32}$/.test(x);
+const LOGIN_ERR = 'Login 3-32 belgi bo\'lsin: lotin harflari, raqam, nuqta yoki pastki chiziq';
+const PASS_ERR = 'Parol kamida 6 belgi bo\'lsin';
+const nameKey = u => String(u.name || '').trim().toLowerCase();
+function loginTaken(list, l, exceptId) { return list.some(u => u.id !== exceptId && (normLogin(u.login) === l || (!u.login && nameKey(u) === l))); }
+function findByLogin(list, ident) {
+  const k = normLogin(ident); if (!k) return [];
+  const a = list.filter(u => normLogin(u.login) === k);
+  return a.length ? a : list.filter(u => !u.login && nameKey(u) === k);
+}
+const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const pwField = (id, label, auto) => '<label class="full">' + label + '<span class="pw"><input id="' + id + '" type="password" autocomplete="' + auto + '" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" required><button type="button" class="eye" data-eye="' + id + '" aria-label="Parolni ko\'rsatish">' + EYE + '</button></span></label>';
+const loginField = (id, label, auto, val) => '<label class="full">' + label + '<input id="' + id + '" autocomplete="' + auto + '" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="32" value="' + esc(val || '') + '" required></label>';
+const authLink = (id, q, a) => '<p class="alink">' + q + ' <button type="button" class="link" id="' + id + '">' + a + '</button></p>';
+function bindEyes(root) {
+  root.querySelectorAll('[data-eye]').forEach(b => { b.onclick = () => { const i = document.getElementById(b.dataset.eye); const show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.classList.toggle('on', show); b.setAttribute('aria-label', show ? 'Parolni yashirish' : 'Parolni ko\'rsatish'); }; });
+}
+function noUsersYet() { return SERVER && !tok ? !srvHasUsers : !users().length; }
+/* "Faqat shu telefonda" rejimidan serverga o'tganda ilova telefondagi ma'lumotni olib keladi; u bir marta serverga yuklanadi */
+let movePend, moveAsked = false;
+function pendingMove() {
+  if (movePend !== undefined) return movePend;
+  let o = null;
+  try {
+    const raw = SERVER && window.ZappBridge && window.ZappBridge.pendingMove ? window.ZappBridge.pendingMove() : '';
+    if (raw) { o = JSON.parse(raw); if (!o || o.app !== 'zapravka' || !Array.isArray(o.shifts)) o = null; }
+  } catch (e) { o = null; }
+  return (movePend = o);
+}
+function moveDone() { movePend = null; try { if (window.ZappBridge && window.ZappBridge.movedDone) window.ZappBridge.movedDone(); } catch (e) {} }
+async function offerMove() {
+  const o = pendingMove(); if (!o || moveAsked || !isRole('admin')) return;
+  if (!$('#modal').hidden) { setTimeout(offerMove, 3000); return; }
+  moveAsked = true;
+  const nS = o.shifts.filter(x => x && x.id && !st.shifts[x.id]).length, nK = (o.kirim || []).filter(x => x && x.id && !st.kirim[x.id]).length;
+  if (!nS && !nK) { moveDone(); return; }
+  if (!await ask('Telefondagi ma\'lumotni serverga qo\'shasizmi?', '<p style="margin:0">Bu telefonda serverda yo\'q ' + nS + ' ta smena va ' + nK + ' ta kirim bor. Ular serverga qo\'shiladi, serverdagi ma\'lumot o\'chmaydi.</p>', 'Qo\'shish')) return;
+  restore(JSON.stringify({ ...o, settings: null })); moveDone();
+}
 
 function authHtml() {
-  const list = users().filter(u => u.status === 'active');
-  if (!list.length && !users().length) {
+  if (noUsersYet()) {
     return '<section class="hero">' + PUMPSVG + '<h1>Tizimni sozlash</h1><p>Avval tizim adminini yarating. U xodimlarni qo\'shadi va ularga rol beradi.</p></section>' +
       (SERVER && srvNeedCode ? '<div class="card" style="margin-top:14px"><label>Sozlash kodi<input id="sCode" inputmode="numeric" autocomplete="off" maxlength="8"></label><p class="note" style="margin:8px 0 0">Server birinchi marta ishga tushganda ekranda chiqqan 8 xonali kod. U begona odam admin bo\'lib olishidan saqlaydi.</p></div>' : '') +
-      '<form id="af" class="card grid2" style="margin-top:14px"><label class="full">Ismingiz<input id="aName" autocomplete="name" required></label>' +
-      '<label>PIN kod (4-8 raqam)<input id="aPin" type="password" inputmode="numeric" autocomplete="new-password" required></label>' +
-      '<label>PIN kodni takrorlang<input id="aPin2" type="password" inputmode="numeric" autocomplete="new-password" required></label>' +
+      (pendingMove() ? '<div class="card" style="margin-top:14px"><h3 style="font-size:18px;margin:0 0 6px">Bu telefondagi ma\'lumot topildi</h3><p style="margin:0 0 10px">' + pendingMove().shifts.length + ' ta smena, ' + (pendingMove().kirim || []).length + ' ta kirim va ' + ((pendingMove().settings || {}).users || []).length + ' ta xodim serverga ko\'chadi. Xodimlar ismi va eski PIN kodi bilan kiradi.</p><button class="pri" id="mvGo" type="button" style="width:100%">Shu ma\'lumot bilan boshlash</button></div><h2>Yoki yangi tizim yarating</h2>' : '') +
+      '<form id="af" class="card grid2 auth" style="margin-top:14px"><label class="full">Ism familiya<input id="aName" autocomplete="name" required></label>' +
+      loginField('aLogin', 'Login', 'username') + pwField('aPass', 'Parol (kamida 6 belgi)', 'new-password') + pwField('aPass2', 'Parolni takrorlang', 'new-password') +
       '<button class="pri full" style="grid-column:1/-1">Adminni yaratish</button></form>' +
-      (SERVER ? '<h2>Yoki eski telefondagi ma\'lumot bilan boshlang</h2><div class="card"><p style="margin:0 0 10px">Eski telefondagi dasturda Sozlamalar bo\'limiga kirib, "Zaxirani faylga saqlash" ni bosing. Shu faylni bu yerda tanlang. Xodimlar o\'z PIN kodlari bilan, smenalar va kirimlar bilan birga ko\'chadi.</p>' +
+      (SERVER ? '<h2>Yoki eski telefondagi ma\'lumot bilan boshlang</h2><div class="card"><p style="margin:0 0 10px">Eski telefondagi dasturda Sozlamalar bo\'limiga kirib, "Zaxirani faylga saqlash" ni bosing. Shu faylni bu yerda tanlang. Xodimlar, smenalar va kirimlar birga ko\'chadi. Eski xodimlar ismi va eski PIN kodi bilan kiradi.</p>' +
         '<label>Zaxira fayli<input type="file" id="iIn" accept=".json,application/json,text/plain"></label><label style="margin-top:10px">Yoki zaxira matnini joylang<textarea id="iTxt"></textarea></label>' +
         '<button class="pri" id="iGo" type="button" style="width:100%;margin-top:10px">Zaxiradan boshlash</button></div>' : '');
   }
   if (authMode === 'reg') {
-    return '<section class="hero">' + PUMPSVG + '<h1>Ro\'yxatdan o\'tish</h1><p>Tizim admini tasdiqlagach, shu ism va PIN bilan kirasiz.</p></section>' +
-      '<form id="rf" class="card grid2" style="margin-top:14px"><label class="full">Ism familiya<input id="rName" autocomplete="name" required></label>' +
+    return '<section class="hero">' + PUMPSVG + '<h1>Ro\'yxatdan o\'tish</h1><p>Ma\'lumotlaringizni kiriting. Tizim admini tasdiqlagach, login va parolingiz bilan kirasiz.</p></section>' +
+      '<form id="rf" class="card grid2 auth" style="margin-top:14px" autocomplete="on"><label class="full">Ism familiya<input id="rName" autocomplete="name" required></label>' +
+      loginField('rLogin', 'Login', 'username') +
       '<label class="full">Lavozim<select id="rRole">' + ['operator', 'manager', 'accountant', 'director'].map(r => '<option value="' + r + '">' + ROLES[r] + '</option>').join('') + '</select></label>' +
-      '<label>PIN kod (4-8 raqam)<input id="rPin" type="password" inputmode="numeric" autocomplete="new-password" required></label>' +
-      '<label>PIN kodni takrorlang<input id="rPin2" type="password" inputmode="numeric" autocomplete="new-password" required></label>' +
+      pwField('rPass', 'Parol (kamida 6 belgi)', 'new-password') + pwField('rPass2', 'Parolni takrorlang', 'new-password') +
+      '<p class="note full" style="grid-column:1/-1;margin:0">Login faqat lotin harflari, raqam, nuqta va pastki chiziqdan iborat bo\'ladi, masalan: ali.valiyev</p>' +
+      '<p class="note full neg" id="rErr" style="grid-column:1/-1;margin:0"></p>' +
       '<button class="pri full" style="grid-column:1/-1">Ro\'yxatdan o\'tish</button></form>' +
-      '<div class="act"><button class="sec" id="toLogin" type="button">Kirish sahifasiga qaytish</button></div>';
+      authLink('toLogin', 'Hisobingiz bormi?', 'Kirish');
   }
-  let last = ''; try { last = localStorage.getItem('zapravka.last') || ''; } catch (e) {}
-  return '<section class="hero">' + PUMPSVG + '<h1>Kirish</h1><p>Ismingizni tanlang va PIN kodingizni kiriting.</p></section>' +
-    '<form id="lf" class="card grid2" style="margin-top:14px"><label class="full">Xodim<select id="lUser">' + list.map(u => '<option value="' + esc(u.id) + '"' + (u.id === last ? ' selected' : '') + '>' + esc(u.name + ' · ' + ROLES[u.role]) + '</option>').join('') + '</select></label>' +
-    '<label class="full">PIN kod<input id="lPin" type="password" inputmode="numeric" autocomplete="current-password" required></label>' +
-    '<p class="note full neg" id="lErr" style="grid-column:1/-1;margin:0"></p>' +
-    '<button class="pri full" style="grid-column:1/-1">Kirish</button></form>' +
-    '<div class="act"><button class="sec" id="toReg" type="button">Ro\'yxatdan o\'tish</button></div>';
+  let last = ''; try { last = localStorage.getItem('zapravka.lastLogin') || ''; } catch (e) {}
+  return '<section class="hero">' + PUMPSVG + '<h1>Kirish</h1><p>Login va parolingizni kiriting.</p></section>' +
+    '<form id="lf" class="card grid2 auth" style="margin-top:14px" autocomplete="on">' + loginField('lLogin', 'Login', 'username', last) + pwField('lPass', 'Parol', 'current-password') +
+    '<p class="note full neg" id="lErr" style="grid-column:1/-1;margin:0" role="alert"></p>' +
+    '<button class="pri full" style="grid-column:1/-1">Kirish</button>' +
+    '<p class="note full" style="grid-column:1/-1;margin:0">Parolni unutdingizmi? Tizim admini yangi parol qo\'yib beradi. Eski xodimlar login o\'rniga ismini, parol o\'rniga PIN kodini yozadi.</p></form>' +
+    authLink('toReg', 'Hisobingiz yo\'qmi?', 'Ro\'yxatdan o\'tish');
 }
 function bindAuth() {
   const app = $('#app'); app.onclick = app.oninput = app.onchange = null;
+  bindEyes(app);
+  if ($('#lLogin') && !$('#lLogin').value) $('#lLogin').focus(); else if ($('#lPass')) $('#lPass').focus();
   if ($('#af')) $('#af').onsubmit = e => {
     e.preventDefault();
-    const n = $('#aName').value.trim(), p = $('#aPin').value;
+    const n = $('#aName').value.trim(), l = normLogin($('#aLogin').value), p = $('#aPass').value;
     if (!n) return toast('Ismingizni yozing');
-    if (!pinOk(p)) return toast('PIN 4 tadan 8 tagacha raqam bo\'lsin');
-    if (p !== $('#aPin2').value) return toast('PIN kodlar bir xil emas');
-    if (SERVER) { const base = clone(DEF); delete base.users; srvAuthCall('setup', { name: n, pin: p, settings: base, code: $('#sCode') ? $('#sCode').value.trim() : '' }, 'Admin yaratildi'); return; }
-    const salt = randHex(16), u = { id: 'u-' + randHex(6), name: n, role: 'admin', status: 'active', salt, hash: pinHash(p, salt), createdAt: Date.now() };
+    if (!loginOk(l)) return toast(LOGIN_ERR);
+    if (!passOk(p)) return toast(PASS_ERR);
+    if (p !== $('#aPass2').value) return toast('Parollar bir xil emas');
+    try { localStorage.setItem('zapravka.lastLogin', l); } catch (er) {}
+    if (SERVER) { const base = clone(DEF); delete base.users; srvAuthCall('setup', { name: n, login: l, password: p, settings: base, code: $('#sCode') ? $('#sCode').value.trim() : '' }, 'Admin yaratildi'); return; }
+    const salt = randHex(16), u = { id: 'u-' + randHex(6), name: n, login: l, role: 'admin', status: 'active', salt, hash: pinHash(p, salt), createdAt: Date.now() };
     users().push(u); touch('settings'); login(u); location.hash = ''; render(); toast('Admin yaratildi');
   };
   if ($('#rf')) $('#rf').onsubmit = e => {
     e.preventDefault();
-    const n = $('#rName').value.trim(), p = $('#rPin').value;
-    if (!n) return toast('Ismingizni yozing');
-    if (users().some(u => u.name.toLowerCase() === n.toLowerCase())) return toast('Bu ism bilan xodim bor');
-    if (!pinOk(p)) return toast('PIN 4 tadan 8 tagacha raqam bo\'lsin');
-    if (p !== $('#rPin2').value) return toast('PIN kodlar bir xil emas');
+    const n = $('#rName').value.trim(), l = normLogin($('#rLogin').value), p = $('#rPass').value, err = t => { $('#rErr').textContent = t; };
+    if (!n) return err('Ismingizni yozing');
+    if (!loginOk(l)) return err(LOGIN_ERR);
+    if (!SERVER && loginTaken(users(), l)) return err('Bu login band, boshqasini tanlang');
+    if (!passOk(p)) return err(PASS_ERR);
+    if (p !== $('#rPass2').value) return err('Parollar bir xil emas');
+    const done = () => { try { localStorage.setItem('zapravka.lastLogin', l); } catch (er) {} authMode = 'login'; render(); toast('So\'rov yuborildi. Admin tasdiqlagach shu login bilan kirasiz'); };
     if (SERVER) {
-      api('register', { method: 'POST', body: { name: n, role: $('#rRole').value, pin: p } })
-        .then(() => { authMode = 'login'; render(); toast('So\'rov yuborildi. Admin tasdiqlagach kira olasiz'); })
-        .catch(er => toast(er.code === 'unavailable' ? srvDownMsg : er.message));
+      api('register', { method: 'POST', body: { name: n, login: l, role: $('#rRole').value, password: p } })
+        .then(done).catch(er => err(er.code === 'unavailable' ? srvDownMsg : er.message));
       return;
     }
     const salt = randHex(16);
-    users().push({ id: 'u-' + randHex(6), name: n, role: $('#rRole').value, status: 'pending', salt, hash: pinHash(p, salt), createdAt: Date.now() });
-    touch('settings'); authMode = 'login'; render(); toast('So\'rov yuborildi. Admin tasdiqlagach kira olasiz');
+    users().push({ id: 'u-' + randHex(6), name: n, login: l, role: $('#rRole').value, status: 'pending', salt, hash: pinHash(p, salt), createdAt: Date.now() });
+    touch('settings'); done();
   };
-  if ($('#toReg')) $('#toReg').onclick = () => { authMode = 'reg'; render(); };
-  if ($('#toLogin')) $('#toLogin').onclick = () => { authMode = 'login'; render(); };
+  if ($('#toReg')) $('#toReg').onclick = () => { authMode = 'reg'; render(); scrollTo(0, 0); };
+  if ($('#toLogin')) $('#toLogin').onclick = () => { authMode = 'login'; render(); scrollTo(0, 0); };
+  if ($('#mvGo')) $('#mvGo').onclick = async () => {
+    try { const r = await api('import', { method: 'POST', body: { backup: pendingMove(), code: $('#sCode') ? $('#sCode').value.trim() : '' } }); moveDone(); toast(r.shifts + ' ta smena serverga ko\'chdi. Endi ismingiz va eski PIN kodingiz bilan kiring'); await srvPublic(); }
+    catch (er) { toast(er.code === 'unavailable' ? srvDownMsg : er.message); }
+  };
   if ($('#iIn')) $('#iIn').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(t => { $('#iTxt').value = t; }); };
   if ($('#iGo')) $('#iGo').onclick = async () => {
     let o; try { o = JSON.parse($('#iTxt').value.trim()); } catch (er) { toast('Avval zaxira faylini tanlang'); return; }
-    try { const r = await api('import', { method: 'POST', body: { backup: o, code: $('#sCode') ? $('#sCode').value.trim() : '' } }); toast(r.shifts + ' ta smena ko\'chdi. Endi eski PIN kodingiz bilan kiring'); await srvPublic(); }
+    try { const r = await api('import', { method: 'POST', body: { backup: o, code: $('#sCode') ? $('#sCode').value.trim() : '' } }); toast(r.shifts + ' ta smena ko\'chdi. Endi ismingiz va eski PIN kodingiz bilan kiring'); await srvPublic(); }
     catch (er) { toast(er.code === 'unavailable' ? srvDownMsg : er.message); }
   };
   if ($('#lf')) $('#lf').onsubmit = async e => {
     e.preventDefault();
+    const ident = $('#lLogin').value.trim(), pw = $('#lPass').value, err = t => { $('#lPass').value = ''; $('#lErr').textContent = t; };
+    if (!ident || !pw) return err('Login va parolni kiriting');
+    try { localStorage.setItem('zapravka.lastLogin', ident); } catch (er) {}
     if (SERVER) {
-      try { srvLogin(await api('login', { method: 'POST', body: { id: $('#lUser').value, pin: $('#lPin').value } })); }
-      catch (er) { $('#lPin').value = ''; $('#lErr').textContent = er.code === 'unavailable' ? srvDownMsg : er.message; }
+      try { srvLogin(await api('login', { method: 'POST', body: { login: ident, password: pw } })); }
+      catch (er) { err(er.code === 'unavailable' ? srvDownMsg : er.message); }
       return;
     }
     let lk = {}; try { lk = JSON.parse(localStorage.getItem(LOCK) || '{}'); } catch (er) {}
-    if (lk.until > Date.now()) { $('#lErr').textContent = 'Ko\'p marta xato kiritildi. ' + Math.ceil((lk.until - Date.now()) / 1000) + ' soniyadan keyin urinib ko\'ring.'; return; }
-    const u = users().find(x => x.id === $('#lUser').value);
-    if (u && u.status === 'active' && pinHash($('#lPin').value, u.salt) === u.hash) {
+    if (lk.until > Date.now()) return err('Ko\'p marta xato kiritildi. ' + Math.ceil((lk.until - Date.now()) / 1000) + ' soniyadan keyin urinib ko\'ring.');
+    const u = findByLogin(users(), ident).find(x => pinHash(pw, x.salt) === x.hash);
+    if (u && u.status === 'active') {
       try { localStorage.removeItem(LOCK); } catch (er) {}
       login(u); location.hash = ''; render(); scrollTo(0, 0); return;
     }
+    if (u) return err(u.status === 'pending' ? 'Tizim admini hali tasdiqlamagan. Tasdiqlangach kira olasiz.' : 'Hisobingiz bloklangan. Tizim adminiga murojaat qiling.');
     const n = (lk.n || 0) + 1;
     try { localStorage.setItem(LOCK, JSON.stringify(n >= 5 ? { n: 0, until: Date.now() + 60000 } : { n })); } catch (er) {}
-    $('#lPin').value = ''; $('#lErr').textContent = n >= 5 ? 'Ko\'p marta xato kiritildi. 1 daqiqadan keyin urinib ko\'ring.' : 'PIN noto\'g\'ri.';
+    err(n >= 5 ? 'Ko\'p marta xato kiritildi. 1 daqiqadan keyin urinib ko\'ring.' : 'Login yoki parol noto\'g\'ri.');
   };
 }
-function pinModal(title) {
+/* oyna: check(m) xato matnini (oyna ochiq qoladi) yoki natijani qaytaradi */
+function formModal(title, bodyHtml, yes, check) {
   return new Promise(res => {
     const m = $('#modal');
-    m.innerHTML = '<div class="mbox" role="dialog" aria-modal="true"><h3>' + esc(title) + '</h3><label>Yangi PIN (4-8 raqam)<input id="mPin" type="password" inputmode="numeric" autocomplete="new-password"></label><div class="act"><button class="sec" id="mNo">Bekor qilish</button><button class="pri" id="mYes">Saqlash</button></div></div>';
-    m.hidden = false; $('#mPin').focus();
+    m.innerHTML = '<div class="mbox" role="dialog" aria-modal="true"><h3>' + esc(title) + '</h3><form id="mForm" class="auth">' + bodyHtml + '<p class="note neg" id="mErr" style="margin:6px 0 0" role="alert"></p><div class="act"><button class="sec" type="button" id="mNo">Bekor qilish</button><button class="pri" id="mYes">' + esc(yes) + '</button></div></form></div>';
+    m.hidden = false; bindEyes(m);
+    const first = m.querySelector('input'); if (first) first.focus();
     const done = v => { m.hidden = true; m.innerHTML = ''; res(v); };
-    $('#mNo').onclick = () => done(null); $('#mYes').onclick = () => { const v = $('#mPin').value; if (!pinOk(v)) { toast('PIN 4 tadan 8 tagacha raqam bo\'lsin'); return; } done(v); };
+    $('#mNo').onclick = () => done(null);
+    $('#mForm').onsubmit = async e => {
+      e.preventDefault();
+      const r = await check(m);
+      if (typeof r === 'string') { $('#mErr').textContent = r; return; }
+      done(r);
+    };
   });
+}
+function passModal(title) {
+  return formModal(title, pwField('mPass', 'Yangi parol (kamida 6 belgi)', 'new-password') + pwField('mPass2', 'Parolni takrorlang', 'new-password'), 'Saqlash', m => {
+    const p = m.querySelector('#mPass').value;
+    if (!passOk(p)) return PASS_ERR;
+    if (p !== m.querySelector('#mPass2').value) return 'Parollar bir xil emas';
+    return p;
+  });
+}
+/* o'z hisobini o'zgartirish: login va parol. need = true bo'lsa, loginsiz eski xodimdan login so'raladi */
+async function accountModal(need) {
+  const u = me(); if (!u) return;
+  const body = (need ? '<p style="margin:0 0 10px">Endi dasturga login va parol bilan kiriladi. O\'zingizga login tanlang. Parolni xohlasangiz ham almashtiring, bo\'sh qoldirsangiz eski PIN kodingiz parol bo\'lib qoladi.</p>' : '') +
+    loginField('mLogin', 'Login', 'username', u.login || '') + pwField('mCur', need ? 'Hozirgi PIN yoki parol' : 'Hozirgi parol', 'current-password') +
+    '<label class="full">Yangi parol (o\'zgartirmasangiz bo\'sh qoldiring)<span class="pw"><input id="mNew" type="password" autocomplete="new-password" autocapitalize="none" maxlength="64"><button type="button" class="eye" data-eye="mNew" aria-label="Parolni ko\'rsatish">' + EYE + '</button></span></label>';
+  const r = await formModal(need ? 'Login tanlang' : 'Login va parol', body, 'Saqlash', async m => {
+    const l = normLogin(m.querySelector('#mLogin').value), cur = m.querySelector('#mCur').value, np = m.querySelector('#mNew').value;
+    if (!loginOk(l)) return LOGIN_ERR;
+    if (np && !passOk(np)) return PASS_ERR;
+    if (!cur) return 'Hozirgi parolni kiriting';
+    const body = { password: cur, login: l }; if (np) body.newPassword = np;
+    if (SERVER) {
+      try { return await api('account', { method: 'POST', body }); }
+      catch (er) { return er.code === 'unavailable' ? srvDownMsg : er.message; }
+    }
+    const x = users().find(y => y.id === u.id);
+    if (!x || pinHash(cur, x.salt) !== x.hash) return 'Hozirgi parol noto\'g\'ri';
+    if (loginTaken(users(), l, x.id)) return 'Bu login band, boshqasini tanlang';
+    x.login = l; if (np) { x.salt = randHex(16); x.hash = pinHash(np, x.salt); }
+    touch('settings'); return { ok: true, user: x };
+  });
+  if (!r) return;
+  if (SERVER) {
+    if (r.token) { tok = r.token; try { localStorage.setItem(TOK, tok); } catch (e) {} }
+    const list = users(), i = list.findIndex(x => x.id === u.id);
+    if (i >= 0) list[i] = { ...list[i], ...r.user };
+  }
+  try { localStorage.setItem('zapravka.lastLogin', normLogin(r.user.login)); } catch (e) {}
+  render(); toast('Saqlandi. Endi ' + r.user.login + ' logini bilan kirasiz');
 }
 /* ---------- hisob-kitob ---------- */
 const fkey = p => String(p.fuel || pname(p)).trim();
@@ -663,7 +776,7 @@ function srvTake(id, v) {
   map[id] = v; return true;
 }
 async function srvTgLoad() { try { srvTg = { ...srvTg, ...(await api('tg')) }; } catch (e) {} }
-let srvNeedCode = false, srvPubKey = '', srvJoin = '';
+let srvNeedCode = false, srvPubKey = '', srvJoin = '', srvHasUsers = true;
 /* server shu telefonning o'zida bo'lsa ("Telefon server" ilovasi): javob bermasa, ilovani ochib serverni yoqtiramiz */
 const srvLocal = /^(127\.|localhost$)/.test(location.hostname);
 let srvDownWhy = '', srvKickAt = 0, srvKicks = 0, srvNoApp = false;
@@ -687,7 +800,8 @@ async function srvPublic() {
     srvNeedCode = !!j.needCode;
     srvJoin = j.joining || '';
     srvFails = 0; srvKeepList(j.servers);
-    if (!tok) { st.settings.users = j.users || []; saveLocal(); }
+    srvHasUsers = j.hasUsers !== false;
+    if (!tok && users().length) { st.settings.users = []; saveLocal(); }
     if (!cloudReady) cloudReady = true;
     setSync('Serverga ulangan');
   } catch (e) {
@@ -697,7 +811,7 @@ async function srvPublic() {
     if (!srvLocalKick(e) && ++srvFails >= 3) srvFailover();
   }
   /* kirish oynasini faqat nimadir o'zgarganda qayta chizamiz, aks holda yozilayotgan PIN o'chib ketadi */
-  const key = JSON.stringify([srvDown, srvDownWhy, srvNoApp, srvNeedCode, srvJoin, tok ? '' : users().map(u => [u.id, u.name, u.role])]);
+  const key = JSON.stringify([srvDown, srvDownWhy, srvNoApp, srvNeedCode, srvJoin, srvHasUsers]);
   if (!me() && (key !== srvPubKey || !$('#app').innerHTML)) { srvPubKey = key; render(); }
 }
 function srvLogin(r) {
@@ -750,6 +864,7 @@ async function srvSync(full) {
     if (j.me) { const u = users().find(x => x.id === j.me.id); if (!u) { users().push(j.me); ch = true; } else if (u.role !== j.me.role || u.status !== j.me.status) { Object.assign(u, j.me); ch = true; } }
     if (!cloudReady) { cloudReady = true; ch = true; }
     if (isRole('admin') && migrate()) ch = true;
+    if (j.full && isRole('admin') && !moveAsked) setTimeout(offerMove, 800);
     if (srvRetry) { srvRetry = false; [...st.pending].forEach(push); st.deleted.filter(k => !st.pending.includes(k)).forEach(push); }
     if (ch) { saveLocal(); softRender(); }
     if (!st.pending.length) setSync('Serverga ulangan');
@@ -900,8 +1015,9 @@ const openShift = () => shifts().find(s => s.status === 'open');
 const lastClosed = () => shifts().filter(s => s.status === 'closed').sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0))[0];
 
 function renderTop(u, views) {
-  $('#who').innerHTML = u ? '<span>' + esc(u.name) + ' · ' + esc(ROLES[u.role]) + '</span><button class="lo" id="logout" type="button">Chiqish</button>' : '';
-  if (u) $('#logout').onclick = logout;
+  $('#who').innerHTML = u ? '<span>' + esc(u.name) + ' · ' + esc(ROLES[u.role]) + '</span><button class="lo" id="acct" type="button">Profil</button><button class="lo" id="logout" type="button">Chiqish</button>' : '';
+  if (u) { $('#logout').onclick = logout; $('#acct').onclick = () => accountModal(false); }
+  if (u && !u.login && !loginAsked) { loginAsked = true; setTimeout(() => { if (me() && !me().login && $('#modal').hidden) accountModal(true); }, 400); }
   const nav = $('nav');
   nav.hidden = !u;
   $('#navi').innerHTML = (views || []).map(v => {
@@ -1693,12 +1809,13 @@ function bindBux() {
 function usersHtml() {
   const list = users(), pend = list.filter(u => u.status === 'pending'), rest = list.filter(u => u.status !== 'pending');
   const ro = (u) => '<select data-ur="' + esc(u.id) + '" aria-label="Rol">' + Object.keys(ROLES).map(r => '<option value="' + r + '"' + (r === u.role ? ' selected' : '') + '>' + ROLES[r] + '</option>').join('') + '</select>';
-  return hero('Xodimlar', '<p>Har bir xodim o\'z ismi va PIN kodi bilan kiradi va faqat o\'z oynasini ko\'radi.</p>') +
-    (pend.length ? '<h2>Tasdiq kutayotganlar</h2><div class="list">' + pend.map(u => '<div class="card urow"><div><b>' + esc(u.name) + '</b><small>' + esc(ROLES[u.role]) + ' bo\'lishni so\'radi</small></div><div class="act" style="margin-top:8px">' + ro(u) + '<button class="pri" data-ok="' + esc(u.id) + '">Tasdiqlash</button><button class="dng" data-del="' + esc(u.id) + '">Rad etish</button></div></div>').join('') + '</div>' : '') +
-    '<h2>Xodimlar</h2><div class="list">' + rest.map(u => '<div class="card urow"><div><b>' + esc(u.name) + (u.id === meId ? ' (siz)' : '') + '</b><small>' + (u.status === 'blocked' ? 'Bloklangan' : 'Faol') + '</small></div><div class="act" style="margin-top:8px">' + ro(u) +
-      '<button class="sec" data-pin="' + esc(u.id) + '">PINni almashtirish</button><button class="sec" data-blk="' + esc(u.id) + '">' + (u.status === 'blocked' ? 'Faollashtirish' : 'Bloklash') + '</button><button class="dng" data-del="' + esc(u.id) + '">O\'chirish</button></div></div>').join('') + '</div>' +
+  const lg = u => '<small>' + (u.login ? 'Login: ' + esc(u.login) : 'Login yo\'q, ismi bilan kiradi') + '</small>';
+  return hero('Xodimlar', '<p>Har bir xodim o\'z logini va paroli bilan kiradi va faqat o\'z oynasini ko\'radi.</p>') +
+    (pend.length ? '<h2>Tasdiq kutayotganlar</h2><div class="list">' + pend.map(u => '<div class="card urow"><div><b>' + esc(u.name) + '</b>' + lg(u) + '<small>' + esc(ROLES[u.role]) + ' bo\'lishni so\'radi</small></div><div class="act" style="margin-top:8px">' + ro(u) + '<button class="pri" data-ok="' + esc(u.id) + '">Tasdiqlash</button><button class="dng" data-del="' + esc(u.id) + '">Rad etish</button></div></div>').join('') + '</div>' : '') +
+    '<h2>Xodimlar</h2><div class="list">' + rest.map(u => '<div class="card urow"><div><b>' + esc(u.name) + (u.id === meId ? ' (siz)' : '') + '</b>' + lg(u) + '<small>' + (u.status === 'blocked' ? 'Bloklangan' : 'Faol') + '</small></div><div class="act" style="margin-top:8px">' + ro(u) +
+      '<button class="sec" data-lg="' + esc(u.id) + '">Login</button><button class="sec" data-pin="' + esc(u.id) + '">Parolni almashtirish</button><button class="sec" data-blk="' + esc(u.id) + '">' + (u.status === 'blocked' ? 'Faollashtirish' : 'Bloklash') + '</button><button class="dng" data-del="' + esc(u.id) + '">O\'chirish</button></div></div>').join('') + '</div>' +
     '<h2>Xodim qo\'shish</h2><form id="uf" class="card grid2"><label class="full">Ism familiya<input id="uName" required></label><label>Lavozim<select id="uRole">' + Object.keys(ROLES).map(r => '<option value="' + r + '"' + (r === 'operator' ? ' selected' : '') + '>' + ROLES[r] + '</option>').join('') + '</select></label>' +
-    '<label>PIN kod (4-8 raqam)<input id="uPin" type="password" inputmode="numeric" autocomplete="new-password" required></label><button class="pri full" style="grid-column:1/-1">Qo\'shish</button></form>' +
+    loginField('uLogin', 'Login', 'off') + pwField('uPass', 'Parol (kamida 6 belgi)', 'new-password') + '<button class="pri full" style="grid-column:1/-1">Qo\'shish</button></form>' +
     '<p class="note">Kim nimani ko\'radi: operator smena ochadi va yopadi; direktor hisobot va tarixni ko\'radi; menejer narx, kirim va qarzlarni yuritadi, hisobotni ko\'radi; buxgalter yopilgan smenalarning terminal summasi va sotilgan hajmini ko\'radi; tizim admini hammasini ko\'radi va xodimlarni boshqaradi.</p>';
 }
 function bindUsers() {
@@ -1715,7 +1832,17 @@ function bindUsers() {
     const b = e.target.closest('button'); if (!b) return;
     const d = b.dataset, find = id => users().find(x => x.id === id);
     if (d.ok) { const u = find(d.ok); u.status = 'active'; touch('settings'); render(); toast(u.name + ' tasdiqlandi'); }
-    else if (d.pin) { const u = find(d.pin); const p = await pinModal(u.name + ' uchun yangi PIN'); if (!p) return; u.salt = randHex(16); u.hash = pinHash(p, u.salt); touch('settings'); toast('PIN almashtirildi'); }
+    else if (d.pin) { const u = find(d.pin); const p = await passModal(u.name + ' uchun yangi parol'); if (!p) return; u.salt = randHex(16); u.hash = pinHash(p, u.salt); touch('settings'); toast('Parol almashtirildi'); }
+    else if (d.lg) {
+      const u = find(d.lg);
+      const l = await formModal(u.name + ' logini', loginField('mLogin', 'Login', 'off', u.login || ''), 'Saqlash', m => {
+        const v = normLogin(m.querySelector('#mLogin').value);
+        if (!loginOk(v)) return LOGIN_ERR;
+        if (loginTaken(users(), v, u.id)) return 'Bu login band, boshqasini tanlang';
+        return v;
+      });
+      if (!l) return; u.login = l; touch('settings'); render(); toast(u.name + ': login ' + l);
+    }
     else if (d.blk) { const u = find(d.blk); if (u.id === meId || lastAdmin(u)) { toast('O\'zingizni yoki oxirgi adminni bloklab bo\'lmaydi'); return; } u.status = u.status === 'blocked' ? 'active' : 'blocked'; touch('settings'); render(); }
     else if (d.del) {
       const u = find(d.del); if (u.status === 'pending' && SERVER) { st.settings._delUsers = [...(st.settings._delUsers || []), u.id]; st.settings.users = users().filter(x => x.id !== u.id); touch('settings'); render(); toast(u.name + ' rad etildi'); return; }
@@ -1725,13 +1852,15 @@ function bindUsers() {
       st.settings.users = users().filter(x => x.id !== u.id); touch('settings'); render();
     }
   };
+  bindEyes(app);
   $('#uf').onsubmit = e => {
     e.preventDefault();
-    const n = $('#uName').value.trim(), p = $('#uPin').value;
+    const n = $('#uName').value.trim(), l = normLogin($('#uLogin').value), p = $('#uPass').value;
     if (!n) return toast('Ismni yozing');
-    if (users().some(u => u.name.toLowerCase() === n.toLowerCase())) return toast('Bu ism bilan xodim bor');
-    if (!pinOk(p)) return toast('PIN 4 tadan 8 tagacha raqam bo\'lsin');
-    const salt = randHex(16); users().push({ id: 'u-' + randHex(6), name: n, role: $('#uRole').value, status: 'active', salt, hash: pinHash(p, salt), createdAt: Date.now() });
+    if (!loginOk(l)) return toast(LOGIN_ERR);
+    if (loginTaken(users(), l)) return toast('Bu login band, boshqasini tanlang');
+    if (!passOk(p)) return toast(PASS_ERR);
+    const salt = randHex(16); users().push({ id: 'u-' + randHex(6), name: n, login: l, role: $('#uRole').value, status: 'active', salt, hash: pinHash(p, salt), createdAt: Date.now() });
     touch('settings'); render(); toast(n + ' qo\'shildi');
   };
 }

@@ -55,9 +55,12 @@ fi
 echo "Node.js: $("$NODE" -v)"
 
 # 2. Server fayllari
-curl -fsSL "$RAW/server/zapravka-server.js" -o "$BASE/zapravka-server.new.js"
-"$NODE" --check "$BASE/zapravka-server.new.js" || die "Yuklangan server fayli buzuq"
-curl -fsSL "$RAW/app/src/main/assets/index.html" -o "$BASE/index.html.new"
+curl -fsSL --retry 3 --retry-delay 2 "$RAW/server/zapravka-server.js" -o "$BASE/zapravka-server.new.js" \
+  || die "Server faylini GitHub'dan yuklab bo'lmadi (internetni tekshirib, qayta urinib ko'ring)"
+[ -s "$BASE/zapravka-server.new.js" ] || die "Server fayli bo'sh yuklandi, qayta urinib ko'ring"
+"$NODE" --check "$BASE/zapravka-server.new.js" || die "Yuklangan server fayli buzuq ($("$NODE" -v), $(wc -c <"$BASE/zapravka-server.new.js") bayt). Qayta urinib ko'ring"
+curl -fsSL --retry 3 --retry-delay 2 "$RAW/app/src/main/assets/index.html" -o "$BASE/index.html.new" \
+  || die "Sahifa faylini GitHub'dan yuklab bo'lmadi (internetni tekshirib, qayta urinib ko'ring)"
 grep -q "</html>" "$BASE/index.html.new" || die "Yuklangan sahifa to'liq emas"
 mv "$BASE/zapravka-server.new.js" "$BASE/zapravka-server.js"
 mv "$BASE/index.html.new" "$BASE/index.html"
@@ -116,6 +119,8 @@ cat > "$BASE/holat.sh" <<EOF
 . "$BASE/sozlama.sh"
 if curl -fsS --max-time 5 "http://127.0.0.1:\$ZS_PORT/api/health" >/dev/null 2>&1; then echo "Server ishlayapti (port \$ZS_PORT)"; else echo "Server javob bermayapti. Oxirgi yozuvlar:"; tail -n 15 "$LOGF" 2>/dev/null; fi
 [ -n "\$ZS_URL" ] && echo "Manzil: \$ZS_URL"
+echo "Mashina yoqilganiga: \$(uptime -p 2>/dev/null || uptime)"
+grep "to'xtadi" "$LOGF" 2>/dev/null | tail -n 3
 [ -f "$DATA/sozlash-kodi.txt" ] && echo "SOZLASH KODI: \$(cat "$DATA/sozlash-kodi.txt")"
 true
 EOF
@@ -128,6 +133,12 @@ if command -v crontab >/dev/null 2>&1; then
 else
   echo "DIQQAT: bu mashinada cron yo'q. Mashina qayta yoqilsa: bash $BASE/yoq.sh"
 fi
+# Cron bo'lmasa ham: SSH yoki panel terminaliga har kirganda server o'chiq bo'lsa o'zi yoqiladi
+for rc in "$HOME/.bashrc" "$HOME/.profile"; do
+  [ -f "$rc" ] || continue
+  grep -q "zapravka/yoq.sh" "$rc" 2>/dev/null && continue
+  printf '\n# Zapravka serveri o'"'"'chiq bo'"'"'lsa yoqiladi\n[ -x "%s/yoq.sh" ] && bash "%s/yoq.sh" >/dev/null 2>&1\n' "$BASE" "$BASE" >> "$rc"
+done
 
 # 5. Ishga tushirish (yangilashda eski jarayon almashtiriladi)
 bash "$BASE/toxtat.sh" >/dev/null 2>&1 || true

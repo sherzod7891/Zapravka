@@ -42,7 +42,7 @@ import javax.crypto.spec.SecretKeySpec;
  * Node serverlar va telefonlar bitta tizimda birga ishlaydi.
  */
 public final class Core {
-    public static final String VERSION = "2.1";
+    public static final String VERSION = "2.4";
     static final int PROTO = 2;
     static final long SESSION_MS = 16L * 3600_000;
     static final long DAY = 24L * 3600_000;
@@ -55,6 +55,31 @@ public final class Core {
     static final Pattern TG_TOKEN = Pattern.compile("^\\d+:[\\w-]{20,}$");
     static final Pattern TG_CHAT = Pattern.compile("^-?\\d+$");
     static final Pattern PIN = Pattern.compile("^\\d{4,8}$");
+    /* login va parol: yangi xodimlar login va kamida 6 belgili parol bilan kiradi; eski xodimlarda login bo'lmasa ismi login o'rnida, PINi parol o'rnida ishlaydi */
+    static final Pattern LOGIN = Pattern.compile("^[a-z0-9._]{3,32}$");
+    static final String LOGIN_ERR = "Login 3-32 belgi bo'lsin: lotin harflari, raqam, nuqta yoki pastki chiziq";
+    static final String PASS_ERR = "Parol kamida 6 belgi bo'lsin";
+    static boolean passOk(Object p) { return p instanceof String && ((String) p).length() >= 6 && ((String) p).length() <= 64; }
+    static String normLogin(Object x) { return S(x).trim().toLowerCase(Locale.ROOT); }
+    static boolean loginOk(String x) { return LOGIN.matcher(x).matches(); }
+    static String nameKey(Map<String, Object> u) { return S(u.get("name")).trim().toLowerCase(Locale.ROOT); }
+    static boolean loginTaken(List<?> list, String login, String exceptId) {
+        for (Object o : list) {
+            Map<String, Object> u = M(o);
+            if (u == null || S(u.get("id")).equals(exceptId)) continue;
+            String l = normLogin(u.get("login"));
+            if (l.equals(login) || (l.isEmpty() && nameKey(u).equals(login))) return true;
+        }
+        return false;
+    }
+    static List<Map<String, Object>> findByLogin(List<Map<String, Object>> list, String k) {
+        List<Map<String, Object>> a = new ArrayList<>();
+        if (k.isEmpty()) return a;
+        for (Map<String, Object> u : list) if (normLogin(u.get("login")).equals(k)) a.add(u);
+        if (!a.isEmpty()) return a;
+        for (Map<String, Object> u : list) if (normLogin(u.get("login")).isEmpty() && nameKey(u).equals(k)) a.add(u);
+        return a;
+    }
 
     public interface Log { void line(String s); }
 
@@ -453,7 +478,7 @@ public final class Core {
     }
 
     static Map<String, Object> pub(Map<String, Object> u) {
-        return Json.map("id", u.get("id"), "name", u.get("name"), "role", u.get("role"), "status", u.get("status"), "createdAt", u.get("createdAt"));
+        return Json.map("id", u.get("id"), "name", u.get("name"), "login", S(u.get("login")), "role", u.get("role"), "status", u.get("status"), "createdAt", u.get("createdAt"));
     }
 
     Map<String, Object> stripDoc(String id, Map<String, Object> d) {
@@ -608,11 +633,19 @@ public final class Core {
             if (name.isEmpty() || S(salt).isEmpty() || S(hash).isEmpty()) continue;
             Object created = u.get("createdAt");
             if (N(created) == 0 && !(created instanceof String && !((String) created).isEmpty())) created = old != null && old.get("createdAt") != null ? old.get("createdAt") : (Object) now();
-            out.add(Json.map("id", id, "name", name, "role", role, "status", status, "salt", salt, "hash", hash, "createdAt", created));
+            String login = u.containsKey("login") ? normLogin(u.get("login")) : old != null ? normLogin(old.get("login")) : "";
+            if (!login.isEmpty() && !loginOk(login)) login = old != null ? normLogin(old.get("login")) : "";
+            Map<String, Object> nu = Json.map("id", id, "name", name, "role", role, "status", status, "salt", salt, "hash", hash, "createdAt", created);
+            if (!login.isEmpty()) nu.put("login", login);
+            out.add(nu);
         }
         Set<String> del = new HashSet<>();
         for (Object o : L(removed)) del.add(String.valueOf(o));
         for (Map<String, Object> u : stored) if (!seen.contains(S(u.get("id"))) && !del.contains(S(u.get("id")))) out.add(u);
+        for (Object o : out) {
+            String l = normLogin(M(o).get("login"));
+            if (!l.isEmpty() && loginTaken(out, l, S(M(o).get("id")))) return new Object[]{null, "Bu login band: " + l};
+        }
         boolean anyAdmin = false, meAdmin = false;
         for (Object o : out) {
             Map<String, Object> u = M(o);
@@ -1662,9 +1695,7 @@ public final class Core {
         if (m.equals("GET") && p.equals("public")) {
             synchronized (this) {
                 List<Map<String, Object>> list = usersAll();
-                List<Object> act = new ArrayList<>();
-                for (Map<String, Object> u : list) if ("active".equals(u.get("status"))) act.add(pub(u));
-                r.json(200, Json.map("hasUsers", !list.isEmpty(), "needCode", cfg.publicMode && list.isEmpty(), "users", act, "station", S(settings().get("station")), "version", VERSION,
+                r.json(200, Json.map("hasUsers", !list.isEmpty(), "needCode", cfg.publicMode && list.isEmpty(), "station", S(settings().get("station")), "version", VERSION,
                         "app", appOk(), "joining", joinWait(), "server", Json.map("id", peer.id, "name", peer.name), "servers", clientServers()));
             }
             return;
@@ -1686,9 +1717,15 @@ public final class Core {
                 String ce = codeOk(q, b.get("code"));
                 if (!ce.isEmpty()) { r.json(403, Json.map("error", ce)); return; }
                 String name = cut(S(b.get("name")).trim(), 80);
-                if (name.isEmpty() || !match(PIN, b.get("pin"))) { r.json(400, Json.map("error", "Ism va 4-8 raqamli PIN kerak")); return; }
+                String login = normLogin(b.get("login"));
+                boolean newWay = b.containsKey("password");
+                Object pw = newWay ? b.get("password") : b.get("pin");
+                if (name.isEmpty()) { r.json(400, Json.map("error", "Ismingizni yozing")); return; }
+                if (newWay && !loginOk(login)) { r.json(400, Json.map("error", LOGIN_ERR)); return; }
+                if (newWay ? !passOk(pw) : !match(PIN, pw)) { r.json(400, Json.map("error", newWay ? PASS_ERR : "Ism va 4-8 raqamli PIN kerak")); return; }
                 String salt = rnd(16);
-                Map<String, Object> u = Json.map("id", "u-" + rnd(6), "name", name, "role", "admin", "status", "active", "salt", salt, "hash", pinHash((String) b.get("pin"), salt), "createdAt", now());
+                Map<String, Object> u = Json.map("id", "u-" + rnd(6), "name", name, "role", "admin", "status", "active", "salt", salt, "hash", pinHash((String) pw, salt), "createdAt", now());
+                if (newWay) u.put("login", login);
                 Map<String, Object> base = M(b.get("settings")) != null ? M(b.get("settings")) : new LinkedHashMap<String, Object>();
                 Map<String, Object> s = copy(base);
                 s.putAll(settings());
@@ -1711,14 +1748,18 @@ public final class Core {
                 Map<String, Object> os = M(o.get("settings"));
                 List<Object> su = os != null ? L(os.get("users")) : new ArrayList<Object>();
                 List<Object> good = new ArrayList<>();
+                Set<String> seenLogin = new HashSet<>();
                 boolean admin = false;
                 for (Object x : su) {
                     Map<String, Object> u = M(x);
                     if (u == null || !ID_RE.matcher(S(u.get("id"))).matches() || !HEX64.matcher(S(u.get("hash"))).matches() || !S(u.get("salt")).matches("^[a-f0-9]{8,64}$") || !ROLES.contains(u.get("role"))) continue;
                     String st = list("active", "pending", "blocked").contains(u.get("status")) ? (String) u.get("status") : "active";
                     if ("admin".equals(u.get("role")) && "active".equals(u.get("status"))) admin = true;
-                    good.add(Json.map("id", u.get("id"), "name", cut(S(u.get("name")), 80), "role", u.get("role"), "status", st, "salt", u.get("salt"), "hash", u.get("hash"),
-                            "createdAt", u.get("createdAt") != null && N(u.get("createdAt")) != 0 ? u.get("createdAt") : (Object) now()));
+                    Map<String, Object> gu = Json.map("id", u.get("id"), "name", cut(S(u.get("name")), 80), "role", u.get("role"), "status", st, "salt", u.get("salt"), "hash", u.get("hash"),
+                            "createdAt", u.get("createdAt") != null && N(u.get("createdAt")) != 0 ? u.get("createdAt") : (Object) now());
+                    String gl = normLogin(u.get("login"));
+                    if (loginOk(gl) && seenLogin.add(gl)) gu.put("login", gl);
+                    good.add(gu);
                 }
                 if (!admin) { r.json(400, Json.map("error", "Zaxirada faol tizim admini yo'q. Avval admin yarating, keyin zaxirani Sozlamalardan tiklang")); return; }
                 int n = 0;
@@ -1752,13 +1793,19 @@ public final class Core {
             Map<String, Object> b = q.json(10000);
             synchronized (this) {
                 String name = cut(S(b.get("name")).trim(), 80);
+                String login = normLogin(b.get("login"));
+                boolean newWay = b.containsKey("password");
+                Object pw = newWay ? b.get("password") : b.get("pin");
                 if (usersAll().isEmpty()) { r.json(409, Json.map("error", "Avval tizim adminini yarating")); return; }
-                if (name.isEmpty() || !match(PIN, b.get("pin"))) { r.json(400, Json.map("error", "Ism va 4-8 raqamli PIN kerak")); return; }
+                if (name.isEmpty()) { r.json(400, Json.map("error", "Ismingizni yozing")); return; }
+                if (newWay && !loginOk(login)) { r.json(400, Json.map("error", LOGIN_ERR)); return; }
+                if (newWay ? !passOk(pw) : !match(PIN, pw)) { r.json(400, Json.map("error", newWay ? PASS_ERR : "Ism va 4-8 raqamli PIN kerak")); return; }
                 if (!list("operator", "manager", "accountant", "director").contains(b.get("role"))) { r.json(400, Json.map("error", "Lavozim noto'g'ri")); return; }
                 List<Map<String, Object>> l = usersAll();
+                if (newWay && loginTaken(l, login, "")) { r.json(409, Json.map("error", "Bu login band, boshqasini tanlang")); return; }
                 int pending = 0;
                 for (Map<String, Object> u : l) {
-                    if (S(u.get("name")).toLowerCase(Locale.ROOT).equals(name.toLowerCase(Locale.ROOT))) { r.json(409, Json.map("error", "Bu ism bilan xodim bor")); return; }
+                    if (!newWay && nameKey(u).equals(name.toLowerCase(Locale.ROOT))) { r.json(409, Json.map("error", "Bu ism bilan xodim bor")); return; }
                     if ("pending".equals(u.get("status"))) pending++;
                 }
                 if (pending >= 20) { r.json(429, Json.map("error", "Tasdiq kutayotganlar juda ko'p. Admin avval ularni ko'rib chiqsin")); return; }
@@ -1772,7 +1819,9 @@ public final class Core {
                 regs.put(ip, rr);
                 String salt = rnd(16);
                 List<Object> nl = new ArrayList<Object>(l);
-                nl.add(Json.map("id", "u-" + rnd(6), "name", name, "role", b.get("role"), "status", "pending", "salt", salt, "hash", pinHash((String) b.get("pin"), salt), "createdAt", t));
+                Map<String, Object> nu = Json.map("id", "u-" + rnd(6), "name", name, "role", b.get("role"), "status", "pending", "salt", salt, "hash", pinHash((String) pw, salt), "createdAt", t);
+                if (newWay) nu.put("login", login);
+                nl.add(nu);
                 setUsers(nl);
                 r.json(200, Json.map("ok", true));
             }
@@ -1781,20 +1830,29 @@ public final class Core {
         if (m.equals("POST") && p.equals("login")) {
             Map<String, Object> b = q.json(10000);
             synchronized (this) {
-                String id = S(b.get("id"));
+                boolean byId = !b.containsKey("login");
+                String key = byId ? S(b.get("id")) : normLogin(b.get("login"));
+                Object pw = b.containsKey("password") ? b.get("password") : b.get("pin");
                 String ip = clientIp(q);
-                long w = Math.max(locked("u:" + id), locked("ip:" + ip));
+                long w = Math.max(locked("u:" + key), locked("ip:" + ip));
                 if (w > 0) { r.json(429, Json.map("error", "Ko'p marta xato kiritildi. " + waitTxt(w) + " keyin urinib ko'ring.")); return; }
+                List<Map<String, Object>> cands = new ArrayList<>();
+                if (byId) { for (Map<String, Object> x : usersAll()) if (key.equals(x.get("id"))) cands.add(x); }
+                else cands = findByLogin(usersAll(), key);
                 Map<String, Object> u = null;
-                for (Map<String, Object> x : usersAll()) if (id.equals(x.get("id"))) { u = x; break; }
-                if (u != null && "active".equals(u.get("status")) && b.get("pin") instanceof String && sameHex(pinHash((String) b.get("pin"), S(u.get("salt"))), u.get("hash"))) {
-                    fails.remove("u:" + id);
-                    r.json(200, Json.map("token", newSession(id), "user", pub(u)));
+                if (pw instanceof String && !((String) pw).isEmpty()) for (Map<String, Object> x : cands) if (sameHex(pinHash((String) pw, S(x.get("salt"))), x.get("hash"))) { u = x; break; }
+                if (u != null && "active".equals(u.get("status"))) {
+                    fails.remove("u:" + key);
+                    r.json(200, Json.map("token", newSession(S(u.get("id"))), "user", pub(u)));
                     return;
                 }
-                failed("u:" + id, 3600_000L);
+                if (u != null) {
+                    r.json(403, Json.map("error", "pending".equals(u.get("status")) ? "Tizim admini hali tasdiqlamagan. Tasdiqlangach kira olasiz." : "Hisobingiz bloklangan. Tizim adminiga murojaat qiling."));
+                    return;
+                }
+                failed("u:" + key, 3600_000L);
                 failed("ip:" + ip, 0);
-                r.json(401, Json.map("error", "PIN noto'g'ri."));
+                r.json(401, Json.map("error", byId ? "PIN noto'g'ri." : "Login yoki parol noto'g'ri."));
             }
             return;
         }
@@ -1805,6 +1863,41 @@ public final class Core {
         Map<String, Object> me = (Map<String, Object>) a[0];
         String key = (String) a[1];
 
+        if (m.equals("POST") && p.equals("account")) {
+            Map<String, Object> b = q.json(10000);
+            synchronized (this) {
+                String uid = S(me.get("id"));
+                long w = locked("acc:" + uid);
+                if (w > 0) { r.json(429, Json.map("error", "Ko'p marta xato kiritildi. " + waitTxt(w) + " keyin urinib ko'ring.")); return; }
+                if (!(b.get("password") instanceof String) || !sameHex(pinHash((String) b.get("password"), S(me.get("salt"))), me.get("hash"))) {
+                    failed("acc:" + uid, 3600_000L);
+                    r.json(403, Json.map("error", "Hozirgi parol noto'g'ri"));
+                    return;
+                }
+                fails.remove("acc:" + uid);
+                List<Map<String, Object>> l = usersAll();
+                Map<String, Object> nu = copy(me);
+                if (b.containsKey("login")) {
+                    String lg = normLogin(b.get("login"));
+                    if (!loginOk(lg)) { r.json(400, Json.map("error", LOGIN_ERR)); return; }
+                    if (loginTaken(l, lg, uid)) { r.json(409, Json.map("error", "Bu login band, boshqasini tanlang")); return; }
+                    nu.put("login", lg);
+                }
+                if (b.containsKey("newPassword")) {
+                    if (!passOk(b.get("newPassword"))) { r.json(400, Json.map("error", PASS_ERR)); return; }
+                    String salt = rnd(16);
+                    nu.put("salt", salt);
+                    nu.put("hash", pinHash((String) b.get("newPassword"), salt));
+                }
+                List<Object> nl = new ArrayList<>();
+                for (Map<String, Object> x : l) nl.add(uid.equals(x.get("id")) ? nu : x);
+                setUsers(nl);
+                String token = "";
+                if (!S(nu.get("hash")).equals(S(me.get("hash")))) { dropSessionsOf(uid); sentIds.remove(key); token = newSession(uid); }
+                r.json(200, Json.map("ok", true, "user", pub(nu), "token", token));
+            }
+            return;
+        }
         if (m.equals("POST") && p.equals("logout")) {
             synchronized (this) {
                 Sess s = sessions.get(key);
