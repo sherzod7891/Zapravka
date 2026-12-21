@@ -31,7 +31,7 @@ const os = require('os');
 const crypto = require('crypto');
 const net = require('net');
 
-const VERSION = '2.8';
+const VERSION = '2.8.1';
 /* buyruq qatori: node zapravka-server.js [port] [--join MANZIL --token TOKEN --code KOD] [--name "NOM"] [--url OMMAVIY_MANZIL] [--leave] */
 const ARGS = (() => {
   const a = process.argv.slice(2), o = {};
@@ -279,7 +279,21 @@ const my = { cfg: null, conn: null, state: 'yoq', error: '', cache: new Map(), m
 const docTur = id => id === 'settings' ? 'sozlama' : id.startsWith('k-') ? 'kirim' : 'smena';
 function docTime(d) { const t = Number(d && (d.updatedAt || d.createdAt)) || 0; if (!t) return 'NULL'; const x = new Date(t); return isNaN(x) ? 'NULL' : "'" + x.toISOString().slice(0, 19).replace('T', ' ') + "'"; }
 function dbMeta() { const m = {}; for (const k of Object.keys(db)) if (k !== 'docs') m[k] = db[k]; return JSON.stringify(m); }
+/* bazada boshqa tuzilishdagi eski jadval bo'lsa (masalan, oldingi sinov versiyasidan), u o'chirilmaydi:
+   nomi ..._eski_VAQT ga o'zgartiriladi va yangi jadval yaratiladi */
+async function myOldAside(c, table, need) {
+  const r = await c.query("SELECT COLUMN_NAME AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = " + myStr(table));
+  if (!r.rows.length) return;
+  const have = new Set(r.rows.map(x => String(x.n).toLowerCase()));
+  if (need.every(n => have.has(n))) return;
+  const d = new Date(), z = n => String(n).padStart(2, '0');
+  const to = table + '_eski_' + d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + z(d.getHours()) + z(d.getMinutes()) + z(d.getSeconds());
+  await c.query('RENAME TABLE `' + table + '` TO `' + to + '`');
+  console.log('MySQL: bazada boshqa tuzilishdagi ' + table + ' jadvali bor edi, u ' + to + ' deb qayta nomlandi (o\'chirilmadi).');
+}
 async function myTables(c) {
+  await myOldAside(c, 'zapravka_docs', ['id', 'tur', 'seq', 'yangilangan', 'data']);
+  await myOldAside(c, 'zapravka_meta', ['k', 'v']);
   await c.query('CREATE TABLE IF NOT EXISTS zapravka_docs (id VARCHAR(191) NOT NULL PRIMARY KEY, tur VARCHAR(16) NOT NULL, seq BIGINT NOT NULL, yangilangan DATETIME NULL, data LONGTEXT NOT NULL, KEY tur (tur), KEY yangilangan (yangilangan)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
   await c.query('CREATE TABLE IF NOT EXISTS zapravka_meta (k VARCHAR(64) NOT NULL PRIMARY KEY, v LONGTEXT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
 }
