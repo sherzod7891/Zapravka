@@ -10,6 +10,7 @@
 #   ~/zapravka/holat.sh       server ishlayaptimi, sozlash kodi
 #   ~/zapravka/qayta.sh       qayta yoqish
 #   ~/zapravka/toxtat.sh      to'xtatish
+#   ~/zapravka/mysql.sh       ma'lumotlarni MySQL bazada saqlash (ixtiyoriy)
 #   bash vps.sh ...           yangilash (ma'lumotlar qoladi)
 set -eu
 
@@ -53,6 +54,8 @@ if [ -z "$NODE" ]; then
   NODE="$BASE/node/bin/node"
 fi
 echo "Node.js: $("$NODE" -v)"
+NPM="$(dirname "$NODE")/npm"
+[ -x "$NPM" ] || NPM="$(command -v npm 2>/dev/null || true)"
 
 # 2. Server fayllari
 curl -fsSL --retry 3 --retry-delay 2 "$RAW/server/zapravka-server.js" -o "$BASE/zapravka-server.new.js" \
@@ -64,6 +67,14 @@ curl -fsSL --retry 3 --retry-delay 2 "$RAW/app/src/main/assets/index.html" -o "$
 grep -q "</html>" "$BASE/index.html.new" || die "Yuklangan sahifa to'liq emas"
 mv "$BASE/zapravka-server.new.js" "$BASE/zapravka-server.js"
 mv "$BASE/index.html.new" "$BASE/index.html"
+
+# MySQL sozlangan bo'lsa, unga kerakli paket (yangilashda ham tekshiriladi)
+if [ -f "$BASE/mysql.env" ] && [ ! -d "$BASE/node_modules/mysql2" ]; then
+  [ -n "$NPM" ] || die "MySQL uchun npm kerak, lekin topilmadi"
+  echo "mysql2 paketi o'rnatilmoqda…"
+  [ -f "$BASE/package.json" ] || echo '{"private":true}' > "$BASE/package.json"
+  ( cd "$BASE" && "$NPM" install --no-audit --no-fund mysql2 >/dev/null ) || die "mysql2 paketini o'rnatib bo'lmadi"
+fi
 
 # 3. Sozlamalar va boshqaruv skriptlari
 [ -f "$BASE/sozlama.sh" ] && . "$BASE/sozlama.sh" 2>/dev/null || true
@@ -82,6 +93,8 @@ export ZAPRAVKA_DATA="$DATA" ZAPRAVKA_APP="$BASE/index.html" ZAPRAVKA_PUBLIC=1 T
 [ -n "\$ZS_URL" ] && export ZAPRAVKA_URL="\$ZS_URL"
 # Telegram bot tokeni (bot.sh yozadi, faqat shu foydalanuvchi o'qiy oladi)
 [ -f "$BASE/bot-token" ] && export ZAPRAVKA_BOT_TOKEN="\$(cat "$BASE/bot-token")"
+# MySQL sozlamalari (mysql.sh yozadi, faqat shu foydalanuvchi o'qiy oladi)
+[ -f "$BASE/mysql.env" ] && { set -a; . "$BASE/mysql.env"; set +a; }
 while [ ! -f "$BASE/toxtatilgan" ]; do
   "$NODE" "$BASE/zapravka-server.js" "\$ZS_PORT" >>"$LOGF" 2>&1 || true
   [ -f "$BASE/toxtatilgan" ] && break
@@ -147,6 +160,7 @@ printf "Yangi parolni takrorlang: "; read -rs P2; echo
 if [ "\$P1" != "\$P2" ]; then echo "XATO: parollar bir xil emas"; exit 1; fi
 if [ \${#P1} -lt 6 ]; then echo "XATO: parol kamida 6 belgi bo'lsin"; exit 1; fi
 bash "$BASE/toxtat.sh" >/dev/null; sleep 2
+[ -f "$BASE/mysql.env" ] && { set -a; . "$BASE/mysql.env"; set +a; }
 ZAPRAVKA_DATA="$DATA" ZAPRAVKA_NEW_PASS="\$P1" ZAPRAVKA_ADMIN_LOGIN="\$L" "$NODE" "$BASE/zapravka-server.js" --admin-parol
 R=\$?
 bash "$BASE/yoq.sh"; sleep 3; bash "$BASE/holat.sh"
@@ -156,7 +170,11 @@ EOF
 cat > "$BASE/holat.sh" <<EOF
 #!/usr/bin/env bash
 . "$BASE/sozlama.sh"
-if curl -fsS --max-time 5 "http://127.0.0.1:\$ZS_PORT/api/health" >/dev/null 2>&1; then echo "Server ishlayapti (port \$ZS_PORT)"; else echo "Server javob bermayapti. Oxirgi yozuvlar:"; tail -n 15 "$LOGF" 2>/dev/null; fi
+H="\$(curl -fsS --max-time 5 "http://127.0.0.1:\$ZS_PORT/api/health" 2>/dev/null)"
+if [ -n "\$H" ]; then
+  echo "Server ishlayapti (port \$ZS_PORT)"
+  case "\$H" in *'"storage":"mysql"'*) echo "Baza: MySQL" ;; *'"storage":"mysql-xato"'*) echo "Baza: MySQL ga yozib bo'lmayapti! Ma'lumot JSON faylda saqlanmoqda. Log: tail $LOGF" ;; *) echo "Baza: JSON fayllar ($DATA)" ;; esac
+else echo "Server javob bermayapti. Oxirgi yozuvlar:"; tail -n 15 "$LOGF" 2>/dev/null; fi
 [ -n "\$ZS_URL" ] && echo "Manzil: \$ZS_URL"
 echo "Mashina yoqilganiga: \$(uptime -p 2>/dev/null || uptime)"
 grep "to'xtadi" "$LOGF" 2>/dev/null | tail -n 3
@@ -164,6 +182,37 @@ grep "to'xtadi" "$LOGF" 2>/dev/null | tail -n 3
 [ -f "$DATA/sozlash-kodi.txt" ] && echo "SOZLASH KODI: \$(cat "$DATA/sozlash-kodi.txt")"
 true
 EOF
+cat > "$BASE/mysql.sh" <<EOF
+#!/usr/bin/env bash
+# Ma'lumotlarni MySQL (MariaDB) bazada saqlashni yoqadi. Parol ekranda ko'rinmaydi.
+#   bash ~/zapravka/mysql.sh         MySQL ni ulash yoki sozlamani almashtirish
+#   bash ~/zapravka/mysql.sh ochir   MySQL ni uzish (server yana faqat JSON fayllar bilan ishlaydi)
+# Birinchi ulanganda mavjud ma'lumotlar MySQL ga o'zi ko'chiriladi. JSON fayllar zaxira bo'lib yozilishda davom etadi.
+if [ "\$1" = "ochir" ]; then rm -f "$BASE/mysql.env"; echo "MySQL uzildi"; bash "$BASE/qayta.sh"; exit 0; fi
+printf "MySQL host [127.0.0.1]: "; read -r MH; MH="\${MH:-127.0.0.1}"
+printf "Port [3306]: "; read -r MP; MP="\${MP:-3306}"
+printf "Baza nomi: "; read -r MD
+printf "Foydalanuvchi [\$MD]: "; read -r MU; MU="\${MU:-\$MD}"
+printf "Parol (ekranda ko'rinmaydi): "; read -rs MW; echo
+[ -n "\$MD" ] || { echo "XATO: baza nomi kerak"; exit 1; }
+case "\$MP" in *[!0-9]*) echo "XATO: port raqam bo'lsin"; exit 1 ;; esac
+if [ ! -d "$BASE/node_modules/mysql2" ]; then
+  echo "mysql2 paketi o'rnatilmoqda…"
+  cd "$BASE" && { [ -f package.json ] || echo '{"private":true}' > package.json; } && "$NPM" install --no-audit --no-fund mysql2 >/dev/null || { echo "XATO: mysql2 o'rnatilmadi"; exit 1; }
+fi
+T="$BASE/mysql.env.new"
+umask 077
+{ printf 'ZAPRAVKA_MYSQL_HOST=%q\n' "\$MH"; printf 'ZAPRAVKA_MYSQL_PORT=%q\n' "\$MP"; printf 'ZAPRAVKA_MYSQL_DATABASE=%q\n' "\$MD"; printf 'ZAPRAVKA_MYSQL_USER=%q\n' "\$MU"; printf 'ZAPRAVKA_MYSQL_PASSWORD=%q\n' "\$MW"; } > "\$T"
+chmod 600 "\$T"
+# ulanishni tekshirish
+if ! ( set -a; . "\$T"; set +a; cd "$BASE" && "$NODE" -e "require('mysql2/promise').createConnection({host:process.env.ZAPRAVKA_MYSQL_HOST,port:+process.env.ZAPRAVKA_MYSQL_PORT,user:process.env.ZAPRAVKA_MYSQL_USER,password:process.env.ZAPRAVKA_MYSQL_PASSWORD,database:process.env.ZAPRAVKA_MYSQL_DATABASE,connectTimeout:10000}).then(c=>c.end()).catch(e=>{console.error(e.message);process.exit(1)})" ); then
+  rm -f "\$T"; echo "XATO: MySQL ga ulanib bo'lmadi. Ma'lumotlarni tekshirib qayta urinib ko'ring."; exit 1
+fi
+mv "\$T" "$BASE/mysql.env"
+echo "MySQL ga ulandi. Server qayta yoqilmoqda..."
+bash "$BASE/qayta.sh"
+EOF
+
 chmod +x "$BASE"/*.sh
 
 # 4. Avtomatik yoqish: cron bo'lsa mashina qayta yoqilganda va har 5 daqiqada tekshiradi

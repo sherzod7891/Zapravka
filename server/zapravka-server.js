@@ -30,7 +30,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 
-const VERSION = '2.7';
+const VERSION = '2.8';
 /* buyruq qatori: node zapravka-server.js [port] [--join MANZIL --token TOKEN --code KOD] [--name "NOM"] [--url OMMAVIY_MANZIL] [--leave] */
 const ARGS = (() => {
   const a = process.argv.slice(2), o = {};
@@ -117,7 +117,224 @@ function writeJson(f, o) {
 function lastDailyBackups() {
   try { return fs.readdirSync(BK_DIR).filter(n => /^db-\d{4}-\d\d-\d\d\.json$/.test(n)).sort().reverse().slice(0, 7).map(n => path.join(BK_DIR, n)); } catch (e) { return []; }
 }
+
+/* ---------- MySQL / MariaDB (ixtiyoriy) ----------
+ * ZAPRAVKA_MYSQL_HOST berilsa, ma'lumotlar MySQL bazasida saqlanadi. JSON fayllar zaxira bo'lib yozilishda davom etadi.
+ *   ZAPRAVKA_MYSQL_HOST, ZAPRAVKA_MYSQL_PORT (3306), ZAPRAVKA_MYSQL_USER, ZAPRAVKA_MYSQL_PASSWORD, ZAPRAVKA_MYSQL_DATABASE
+ * Kerakli paket: mysql2 (server fayli yonida: npm install mysql2). MySQL berilmasa, paket ham kerak emas.
+ * Jadvallar:
+ *   zapravka_docs      barcha yozuvlar, asl manba: id, seq, data (JSON matn)
+ *   zapravka_kv        qolgan holat: baza meta, sessiyalar, telegram
+ *   zapravka_users     xodimlar: login, ism, lavozim, holat, parol xeshi va tuzi (parolning o'zi hech qayerda saqlanmaydi)
+ *   zapravka_smenalar  smenalar (Z hisobot): sana, holat, operator, ochilgan/yopilgan vaqt, naqd, karta, to'liq JSON
+ *   zapravka_kirimlar  yoqilg'i kirimlari
+ * Oxirgi uchtasi o'qish va hisobot uchun, zapravka_docs bilan bir tranzaksiyada yangilanadi.
+ * Ishga tushganda MySQL bo'sh bo'lsa yoki JSON fayldagi baza yangiroq bo'lsa (seq bo'yicha), fayldagi ma'lumot MySQL ga ko'chiriladi.
+ */
+const SQL_CFG = process.env.ZAPRAVKA_MYSQL_HOST ? {
+  host: process.env.ZAPRAVKA_MYSQL_HOST,
+  port: Number(process.env.ZAPRAVKA_MYSQL_PORT || 3306),
+  user: process.env.ZAPRAVKA_MYSQL_USER || '',
+  password: process.env.ZAPRAVKA_MYSQL_PASSWORD || '',
+  database: process.env.ZAPRAVKA_MYSQL_DATABASE || '',
+  charset: 'utf8mb4_unicode_ci',
+  connectTimeout: 10000
+} : null;
+const SQL_TS = 'updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP';
+const SQL_TAIL = ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci';
+const SQL_SCHEMA = [
+  'CREATE TABLE IF NOT EXISTS zapravka_docs (id VARCHAR(100) NOT NULL PRIMARY KEY, seq BIGINT NOT NULL, data LONGTEXT NOT NULL, ' + SQL_TS + SQL_TAIL,
+  'CREATE TABLE IF NOT EXISTS zapravka_kv (k VARCHAR(32) NOT NULL PRIMARY KEY, v LONGTEXT NOT NULL, ' + SQL_TS + SQL_TAIL,
+  'CREATE TABLE IF NOT EXISTS zapravka_users (id VARCHAR(100) NOT NULL PRIMARY KEY, login VARCHAR(64) NULL, name VARCHAR(200) NULL, role VARCHAR(20) NULL, ' +
+    'status VARCHAR(20) NULL, salt VARCHAR(64) NULL, hash VARCHAR(128) NULL, created_at BIGINT NULL, ' + SQL_TS + ', KEY (login)' + SQL_TAIL,
+  'CREATE TABLE IF NOT EXISTS zapravka_smenalar (id VARCHAR(100) NOT NULL PRIMARY KEY, date DATE NULL, status VARCHAR(20) NULL, attendant VARCHAR(200) NULL, ' +
+    'opened_at BIGINT NULL, closed_at BIGINT NULL, cash_start VARCHAR(40) NULL, card VARCHAR(40) NULL, cash_counted VARCHAR(40) NULL, note TEXT NULL, ' +
+    'data LONGTEXT NOT NULL, ' + SQL_TS + ', KEY (date)' + SQL_TAIL,
+  'CREATE TABLE IF NOT EXISTS zapravka_kirimlar (id VARCHAR(100) NOT NULL PRIMARY KEY, date DATE NULL, tank VARCHAR(100) NULL, liters VARCHAR(40) NULL, ' +
+    'note TEXT NULL, created_by VARCHAR(200) NULL, created_at BIGINT NULL, ' + SQL_TS + ', KEY (date)' + SQL_TAIL
+];
+/* ishga tushishda o'qish va to'xtashda oxirgi yozuv sinxron bo'lishi kerak: bu ishni alohida node jarayoni bajaradi */
+const SQL_CHILD = `'use strict';
+const m = require(process.env.ZS_MYSQL2);
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', d => { input += d; });
+process.stdin.on('end', async () => {
+  let c;
+  try {
+    const job = JSON.parse(input);
+    c = await m.createConnection(job.cfg);
+    for (const q of job.schema || []) await c.query(q);
+    let res = null;
+    if (job.load) {
+      const [kv] = await c.query('SELECT k, v FROM zapravka_kv');
+      const [docs] = await c.query('SELECT id, seq, data FROM zapravka_docs');
+      res = { kv, docs };
+    }
+    if (job.ops && job.ops.length) {
+      await c.beginTransaction();
+      for (const [q, p] of job.ops) await c.query(q, p);
+      await c.commit();
+    }
+    await c.end();
+    process.stdout.write(JSON.stringify(res));
+  } catch (e) {
+    try { if (c) c.destroy(); } catch (x) {}
+    process.stderr.write(String((e && e.message) || e));
+    process.exit(1);
+  }
+});`;
+const SQL = (() => {
+  if (!SQL_CFG) return null;
+  let mod;
+  try { mod = require.resolve('mysql2/promise', { paths: [__dirname, DIR, process.cwd()] }); }
+  catch (e) { console.error('MySQL uchun mysql2 paketi kerak. O\'rnatish:\n  cd "' + __dirname + '" && npm install mysql2'); process.exit(1); }
+  return { mod, docs: new Map(), kv: new Map(), dirty: new Set(), rebuild: true, busy: false, timer: null, fails: 0, pool: null, loaded: null, fromSql: false };
+})();
+function sqlRunSync(job) {
+  const { execFileSync } = require('child_process');
+  try {
+    const out = execFileSync(process.execPath, ['-e', SQL_CHILD], {
+      input: JSON.stringify({ cfg: SQL_CFG, ...job }),
+      env: { ...process.env, ZS_MYSQL2: SQL.mod },
+      maxBuffer: 1024 * 1024 * 1024,
+      timeout: 120000,
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    return JSON.parse(String(out) || 'null');
+  } catch (e) {
+    throw new Error(String((e.stderr && e.stderr.length ? e.stderr : '') || e.message).trim());
+  }
+}
+if (SQL) {
+  try { SQL.loaded = sqlRunSync({ schema: SQL_SCHEMA, load: true }); }
+  catch (e) { console.error('MySQL bazaga ulanib bo\'lmadi (' + SQL_CFG.host + ':' + SQL_CFG.port + '/' + SQL_CFG.database + '): ' + e.message); process.exit(1); }
+  for (const r of SQL.loaded.docs) SQL.docs.set(r.id, Number(r.seq) + '\n' + r.data);
+  for (const r of SQL.loaded.kv) SQL.kv.set(r.k, r.v);
+}
+/* MySQL dagi va JSON fayldagi bazadan yangirog'ini tanlaydi */
+function sqlPickDb(fileDb) {
+  let sqlDb = null;
+  const meta = SQL.kv.get('db');
+  if (meta) {
+    try {
+      sqlDb = JSON.parse(meta);
+      sqlDb.docs = {};
+      for (const r of SQL.loaded.docs) sqlDb.docs[r.id] = { seq: Number(r.seq), data: JSON.parse(r.data) };
+    } catch (e) { console.error('MySQL dagi baza o\'qilmadi: ' + e.message); process.exit(1); }
+  }
+  const fileSeq = fileDb && fileDb.docs ? Number(fileDb.seq) || 0 : -1;
+  SQL.loaded = null;
+  if (sqlDb && (Number(sqlDb.seq) || 0) >= fileSeq) { SQL.fromSql = true; return sqlDb; }
+  ['db', 'sessions', 'telegram'].forEach(k => SQL.dirty.add(k));
+  if (fileSeq >= 0) console.log(sqlDb ? '  DIQQAT: JSON fayldagi baza MySQL dagidan yangiroq, MySQL shu bilan yangilanadi.' : '  MySQL bo\'sh: mavjud ma\'lumotlar JSON fayldan MySQL ga ko\'chiriladi.');
+  return fileDb;
+}
+function sqlPick(k, fileVal) {
+  if (SQL.fromSql && SQL.kv.has(k)) { try { return JSON.parse(SQL.kv.get(k)); } catch (e) {} }
+  SQL.dirty.add(k);
+  return fileVal;
+}
+const sqlStr = (v, n) => v === undefined || v === null || typeof v === 'object' ? null : String(v).slice(0, n);
+const sqlDate = v => /^\d{4}-\d\d-\d\d$/.test(String(v || '')) && !isNaN(Date.parse(v)) ? String(v) : null;
+const sqlInt = v => typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : (typeof v === 'string' && /^-?\d+$/.test(v) ? Number(v) : null);
+const sqlChunks = (a, n = 100) => { const out = []; for (let i = 0; i < a.length; i += n) out.push(a.slice(i, i + n)); return out; };
+const isKirim = id => id.startsWith('k-');
+/* MySQL ga yozilmagan o'zgarishlarni yig'adi: SQL buyruqlari va muvaffaqiyatdan keyin keshni yangilash */
+function sqlCollect(keys, rebuild) {
+  const ops = [], apply = [];
+  if (keys.includes('db') || rebuild) {
+    const up = [], del = [], seen = new Set();
+    for (const id of Object.keys(db.docs)) {
+      seen.add(id);
+      const e = db.docs[id], s = JSON.stringify(e.data === undefined ? null : e.data), key = e.seq + '\n' + s;
+      if (SQL.docs.get(id) !== key) { up.push([id, e.seq, s]); apply.push(() => SQL.docs.set(id, key)); }
+    }
+    for (const id of SQL.docs.keys()) if (!seen.has(id)) { del.push(id); apply.push(() => SQL.docs.delete(id)); }
+    for (const c of sqlChunks(up)) ops.push(['INSERT INTO zapravka_docs (id, seq, data) VALUES ? ON DUPLICATE KEY UPDATE seq = VALUES(seq), data = VALUES(data)', [c]]);
+    for (const c of sqlChunks(del)) ops.push(['DELETE FROM zapravka_docs WHERE id IN (?)', [c]]);
+    /* o'qish uchun jadvallar */
+    const ids = rebuild ? Object.keys(db.docs) : up.map(r => r[0]);
+    if (rebuild) ['zapravka_users', 'zapravka_smenalar', 'zapravka_kirimlar'].forEach(t => ops.push(['DELETE FROM ' + t]));
+    let users = null;
+    const sm = [], ki = [];
+    for (const id of ids) {
+      const d = db.docs[id] && db.docs[id].data;
+      if (!d || typeof d !== 'object') continue;
+      if (id === 'settings') users = Array.isArray(d.users) ? d.users : [];
+      else if (isKirim(id)) ki.push([id, sqlDate(d.date), sqlStr(d.tank, 100), sqlStr(d.l, 40), sqlStr(d.note, 2000), sqlStr(d.by, 200), sqlInt(d.createdAt)]);
+      else sm.push([id, sqlDate(d.date), sqlStr(d.status, 20), sqlStr(d.attendant, 200), sqlInt(d.openedAt), sqlInt(d.closedAt),
+        sqlStr(d.cashStart, 40), sqlStr(d.card, 40), sqlStr(d.cashCounted, 40), sqlStr(d.note, 2000), JSON.stringify(d)]);
+    }
+    if (users || (!rebuild && del.includes('settings'))) {
+      if (!rebuild) ops.push(['DELETE FROM zapravka_users']);
+      const rows = new Map();
+      for (const u of users || []) if (u && u.id) rows.set(String(u.id).slice(0, 100), [String(u.id).slice(0, 100), sqlStr(u.login, 64), sqlStr(u.name, 200), sqlStr(u.role, 20), sqlStr(u.status, 20), sqlStr(u.salt, 64), sqlStr(u.hash, 128), sqlInt(u.createdAt)]);
+      if (rows.size) ops.push(['INSERT INTO zapravka_users (id, login, name, role, status, salt, hash, created_at) VALUES ?', [[...rows.values()]]]);
+    }
+    for (const c of sqlChunks(sm)) ops.push(['REPLACE INTO zapravka_smenalar (id, date, status, attendant, opened_at, closed_at, cash_start, card, cash_counted, note, data) VALUES ?', [c]]);
+    for (const c of sqlChunks(ki)) ops.push(['REPLACE INTO zapravka_kirimlar (id, date, tank, liters, note, created_by, created_at) VALUES ?', [c]]);
+    if (!rebuild) {
+      const dk = del.filter(isKirim), ds = del.filter(id => id !== 'settings' && !isKirim(id));
+      for (const c of sqlChunks(dk)) ops.push(['DELETE FROM zapravka_kirimlar WHERE id IN (?)', [c]]);
+      for (const c of sqlChunks(ds)) ops.push(['DELETE FROM zapravka_smenalar WHERE id IN (?)', [c]]);
+    }
+    const { docs, ...meta } = db, m = JSON.stringify(meta);
+    if (SQL.kv.get('db') !== m) { ops.push(['INSERT INTO zapravka_kv (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)', ['db', m]]); apply.push(() => SQL.kv.set('db', m)); }
+  }
+  for (const [k, val] of [['sessions', sessions], ['telegram', tgc]]) {
+    if (!keys.includes(k)) continue;
+    const v = JSON.stringify(val);
+    if (SQL.kv.get(k) !== v) { ops.push(['INSERT INTO zapravka_kv (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)', [k, v]]); apply.push(() => SQL.kv.set(k, v)); }
+  }
+  return { ops, apply };
+}
+function sqlMark(k) { if (!SQL) return; SQL.dirty.add(k); sqlSchedule(100); }
+function sqlSchedule(ms) { if (!SQL || SQL.timer || SQL.busy) return; SQL.timer = setTimeout(sqlFlush, ms); }
+async function sqlFlush() {
+  SQL.timer = null;
+  if (SQL.busy || (!SQL.dirty.size && !SQL.rebuild)) return;
+  SQL.busy = true;
+  const keys = [...SQL.dirty], rebuild = SQL.rebuild;
+  SQL.dirty.clear();
+  try {
+    const { ops, apply } = sqlCollect(keys, rebuild);
+    if (ops.length) {
+      if (!SQL.pool) SQL.pool = require(SQL.mod).createPool({ ...SQL_CFG, connectionLimit: 2, waitForConnections: true });
+      const c = await SQL.pool.getConnection();
+      try {
+        await c.beginTransaction();
+        for (const [q, p] of ops) await c.query(q, p);
+        await c.commit();
+      } catch (e) { try { await c.rollback(); } catch (x) {} throw e; }
+      finally { c.release(); }
+    }
+    apply.forEach(f => f());
+    if (rebuild) SQL.rebuild = false;
+    if (SQL.fails) console.log('MySQL bilan aloqa tiklandi, o\'zgarishlar yozildi.');
+    SQL.fails = 0;
+  } catch (e) {
+    keys.forEach(k => SQL.dirty.add(k));
+    if (!SQL.fails) console.error('MySQL ga yozib bo\'lmadi, qayta uriniladi (ma\'lumot JSON faylda saqlangan): ' + e.message);
+    SQL.fails++;
+  } finally {
+    SQL.busy = false;
+    if (SQL.dirty.size || SQL.rebuild) sqlSchedule(SQL.fails ? Math.min(30000, 1000 * 2 ** Math.min(SQL.fails, 5)) : 50);
+  }
+}
+/* jarayon tugashidan oldin: hamma o'zgarishni sinxron yozadi */
+function sqlFlushSync() {
+  if (!SQL) return;
+  if (SQL.timer) { clearTimeout(SQL.timer); SQL.timer = null; }
+  const { ops, apply } = sqlCollect(['db', 'sessions', 'telegram'], SQL.rebuild);
+  if (ops.length) sqlRunSync({ ops });
+  apply.forEach(f => f());
+  SQL.dirty.clear();
+  SQL.rebuild = false;
+}
+
 let db = readJson(DB_FILE, null, o => o && typeof o === 'object' && o.docs && typeof o.docs === 'object', lastDailyBackups());
+if (SQL) db = sqlPickDb(db);
 if (!db || typeof db !== 'object' || !db.docs) db = { seq: 0, docs: {}, deleted: {} };
 db.deleted = db.deleted || {};
 db.sent = db.sent || {};
@@ -132,6 +349,17 @@ db.invites = db.invites || {};
 let sessions = readJson(SES_FILE, {});
 let tgc = readJson(TG_FILE, { token: '', chat: '', chatName: '', auto: true, queue: [] });
 tgc.queue = tgc.queue || [];
+if (SQL) {
+  sessions = sqlPick('sessions', sessions);
+  tgc = sqlPick('telegram', tgc);
+  tgc.queue = tgc.queue || [];
+  sqlSchedule(0);
+  /* to'xtatilganda (toxtat.sh, Ctrl+C) yozilmay qolgan o'zgarishlar MySQL ga yoziladi */
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => {
+    try { sqlFlushSync(); } catch (e) { console.error('To\'xtashda MySQL ga yozib bo\'lmadi (ma\'lumot JSON faylda bor): ' + e.message); }
+    process.exit(0);
+  });
+}
 
 let lastBackupDay = '';
 function dayStr(d = new Date()) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
@@ -146,9 +374,9 @@ function dailyBackup() {
     while (old.length > 60) fs.unlinkSync(path.join(BK_DIR, old.shift()));
   } catch (e) { console.error('Kunlik zaxira olinmadi:', e.message); }
 }
-function saveDb() { dailyBackup(); writeJson(DB_FILE, db); }
-function saveSessions() { writeJson(SES_FILE, sessions); }
-function saveTg() { writeJson(TG_FILE, tgc); }
+function saveDb() { sqlMark('db'); dailyBackup(); writeJson(DB_FILE, db); }
+function saveSessions() { sqlMark('sessions'); writeJson(SES_FILE, sessions); }
+function saveTg() { sqlMark('telegram'); writeJson(TG_FILE, tgc); }
 
 /* ---------- PIN (dasturdagi bilan bir xil usul) ---------- */
 const sha = s => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
@@ -248,6 +476,7 @@ if (process.argv.includes('--admin-parol')) {
   nu.hash = pinHash(pw, nu.salt);
   setUsers(list.map(x => x.id === u.id ? nu : x));
   dropSessionsOf(u.id);
+  try { sqlFlushSync(); } catch (e) { console.error('MySQL ga yozib bo\'lmadi (parol JSON faylda saqlandi, server yoqilganda MySQL ga o\'tadi): ' + e.message); }
   console.log('Parol almashtirildi. Kirish uchun login: ' + (u.login || u.name));
   process.exit(0);
 }
@@ -1061,7 +1290,7 @@ async function api(req, res, url) {
     return send(res, 200, { hasUsers: list.length > 0, needCode: PUBLIC && !list.length, station: settings().station || '', version: VERSION, app: !!appHtml(), joining: joinWait(), server: { id: peer.id, name: peer.name }, servers: clientServers() });
   }
   /* group: bitta tizimdagi serverlarning umumiy belgisi (kalitning o'zi emas). Kassa ilovasi o'z tizimining serverini shu bilan taniydi */
-  if (m === 'GET' && p === 'health') return send(res, 200, { ok: !joinWait(), version: VERSION, app: !!appHtml(), docs: Object.keys(db.docs).length, id: peer.id, server: peer.name, blocked: !!peer.blocked, ready: !joinWait(), group: peer.cluster ? sha('group:' + peer.cluster).slice(0, 16) : '' });
+  if (m === 'GET' && p === 'health') return send(res, 200, { ok: !joinWait(), version: VERSION, app: !!appHtml(), docs: Object.keys(db.docs).length, id: peer.id, server: peer.name, blocked: !!peer.blocked, ready: !joinWait(), storage: SQL ? (SQL.fails ? 'mysql-xato' : 'mysql') : 'json', group: peer.cluster ? sha('group:' + peer.cluster).slice(0, 16) : '' });
   if (p.startsWith('peer/')) return peerApi(req, res, p, m);
   if (joinWait() && p !== 'setup' && p !== 'import') return send(res, 503, { error: joinWait() });
   if ((p === 'setup' || p === 'import') && joinWait()) return send(res, 409, { error: joinWait() });
@@ -1313,6 +1542,7 @@ server.listen(PORT, HOST, () => {
   console.log('');
   console.log('  Zapravka kassasi serveri ishlayapti (v' + VERSION + ')');
   console.log('  Ma\'lumotlar: ' + DIR);
+  if (SQL) console.log('  MySQL baza: ' + SQL_CFG.user + '@' + SQL_CFG.host + ':' + SQL_CFG.port + '/' + SQL_CFG.database + ' (JSON fayllar zaxira bo\'lib qoladi)');
   const af = appFile();
   console.log(af ? '  Ilova sahifasi: ' + af : '  DIQQAT: ilova fayli (index.html) topilmadi. Uni ' + path.join(__dirname, 'index.html') + ' ga qo\'ying.');
   console.log('');
