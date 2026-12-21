@@ -153,6 +153,34 @@ bash "$BASE/yoq.sh"; sleep 3; bash "$BASE/holat.sh"
 exit \$R
 EOF
 
+cat > "$BASE/mysql.sh" <<EOF
+#!/usr/bin/env bash
+# Kassa ma'lumotlarini MySQL (MariaDB) bazasiga ulash. Parol ekranda ko'rinmaydi.
+# O'chirish: bash $BASE/mysql.sh ochir  (ma'lumot db.json da qoladi)
+. "$BASE/sozlama.sh"
+F="$DATA/mysql.json"
+if [ "\$1" = "ochir" ]; then rm -f "\$F"; echo "MySQL ulanishi o'chirildi. Ma'lumotlar db.json da qoladi."; bash "$BASE/qayta.sh"; sleep 3; bash "$BASE/holat.sh"; exit 0; fi
+read -rp "Host (masalan 172.29.0.1 yoki localhost): " H
+read -rp "Port [3306]: " PT; PT=\${PT:-3306}
+read -rp "Baza nomi: " DBN
+read -rp "Foydalanuvchi: " U
+printf "Parol (ekranda ko'rinmaydi): "; read -rs PW; echo
+if [ -z "\$H" ] || [ -z "\$DBN" ] || [ -z "\$U" ]; then echo "XATO: host, baza nomi va foydalanuvchi kerak"; exit 1; fi
+case "\$PT" in *[!0-9]*) echo "XATO: port faqat raqam bo'lsin"; exit 1;; esac
+[ -f "\$F" ] && cp -p "\$F" "\$F.eski"
+umask 077
+ZH="\$H" ZP="\$PT" ZD="\$DBN" ZU="\$U" ZW="\$PW" "$NODE" -e 'const e=process.env;require("fs").writeFileSync(process.argv[1],JSON.stringify({host:e.ZH,port:Number(e.ZP),database:e.ZD,user:e.ZU,password:e.ZW}),{mode:0o600})' "\$F"
+chmod 600 "\$F"
+echo "Ulanish tekshirilmoqda..."
+if ! ZAPRAVKA_DATA="$DATA" "$NODE" "$BASE/zapravka-server.js" --mysql-test; then
+  if [ -f "\$F.eski" ]; then mv -f "\$F.eski" "\$F"; else rm -f "\$F"; fi
+  echo "Sozlama saqlanmadi. Ma'lumotlarni tekshirib, qayta urinib ko'ring."; exit 1
+fi
+rm -f "\$F.eski"
+echo "Saqlandi. Server qayta yoqilmoqda, hozirgi ma'lumotlar bazaga ko'chiriladi..."
+bash "$BASE/qayta.sh"; sleep 5; bash "$BASE/holat.sh"
+EOF
+
 cat > "$BASE/holat.sh" <<EOF
 #!/usr/bin/env bash
 . "$BASE/sozlama.sh"
@@ -160,6 +188,7 @@ if curl -fsS --max-time 5 "http://127.0.0.1:\$ZS_PORT/api/health" >/dev/null 2>&
 [ -n "\$ZS_URL" ] && echo "Manzil: \$ZS_URL"
 echo "Mashina yoqilganiga: \$(uptime -p 2>/dev/null || uptime)"
 grep "to'xtadi" "$LOGF" 2>/dev/null | tail -n 3
+if [ -f "$DATA/mysql.json" ]; then M=\$(curl -fsS --max-time 5 "http://127.0.0.1:\$ZS_PORT/api/health" 2>/dev/null | grep -o '"mysql":"[a-z]*"' | cut -d'"' -f4); case "\$M" in ulangan) echo "MySQL: ulangan";; "") echo "MySQL: sozlangan";; *) echo "MySQL: \$M (oxirgi yozuvlar: grep MySQL $LOGF | tail -n 3)";; esac; else echo "MySQL: ulanmagan (bash $BASE/mysql.sh bilan ulanadi)"; fi
 [ -f "$BASE/bot-token" ] && echo "Telegram bot: token sozlangan" || echo "Telegram bot: token yo'q (bash $BASE/bot.sh bilan kiritiladi)"
 [ -f "$DATA/sozlash-kodi.txt" ] && echo "SOZLASH KODI: \$(cat "$DATA/sozlash-kodi.txt")"
 true

@@ -29,8 +29,9 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const net = require('net');
 
-const VERSION = '2.7';
+const VERSION = '2.8';
 /* buyruq qatori: node zapravka-server.js [port] [--join MANZIL --token TOKEN --code KOD] [--name "NOM"] [--url OMMAVIY_MANZIL] [--leave] */
 const ARGS = (() => {
   const a = process.argv.slice(2), o = {};
@@ -146,9 +147,232 @@ function dailyBackup() {
     while (old.length > 60) fs.unlinkSync(path.join(BK_DIR, old.shift()));
   } catch (e) { console.error('Kunlik zaxira olinmadi:', e.message); }
 }
-function saveDb() { dailyBackup(); writeJson(DB_FILE, db); }
+function saveDb() { dailyBackup(); writeJson(DB_FILE, db); myQueue(); }
 function saveSessions() { writeJson(SES_FILE, sessions); }
 function saveTg() { writeJson(TG_FILE, tgc); }
+
+/* ---------- MySQL / MariaDB (ixtiyoriy) ----------
+   data/mysql.json bo'lsa (bash ~/zapravka/mysql.sh yozadi), barcha yozuvlar MySQL bazasiga ham saqlanadi.
+   db.json qoladi: MySQL vaqtincha ishlamasa ham server to'xtamaydi, ulanganda hammasini o'zi yetkazadi.
+   Tashqi kutubxona kerak emas: kichik o'zimizning ulanish kodi (mysql_native_password). */
+const MY_FILE = path.join(DIR, 'mysql.json');
+const MY_TIMEOUT = Number(process.env.ZAPRAVKA_MYSQL_TIMEOUT) || 30000;
+class MyConn {
+  constructor(o) { this.o = o; this.buf = Buffer.alloc(0); this.waits = []; this.err = null; this.seq = 0; }
+  connect(timeoutMs = 10000) {
+    return new Promise((resolve, reject) => {
+      const s = this.sock = net.createConnection({ host: this.o.host, port: this.o.port || 3306 });
+      const t = setTimeout(() => { s.destroy(new Error('ulanish vaqti tugadi (' + this.o.host + ':' + (this.o.port || 3306) + ')')); }, timeoutMs);
+      s.setNoDelay(true);
+      s.on('data', d => { this.buf = Buffer.concat([this.buf, d]); this._pump(); });
+      const fail = e => { clearTimeout(t); this.err = e || new Error('ulanish uzildi'); this.closed = true; const w = this.waits.splice(0); w.forEach(x => x.reject(this.err)); reject(this.err); };
+      s.on('error', fail); s.on('close', () => fail(this.err || new Error('ulanish uzildi')));
+      this._handshake().then(() => { clearTimeout(t); resolve(this); }, e => { clearTimeout(t); s.destroy(); reject(e); });
+    });
+  }
+  _pump() {
+    while (this.waits.length) {
+      /* bir nechta 16MB bo'laklardan iborat paketni ham yig'amiz */
+      let off = 0, parts = [], done = false, seq = 0;
+      while (this.buf.length >= off + 4) {
+        const len = this.buf.readUIntLE(off, 3); seq = this.buf[off + 3];
+        if (this.buf.length < off + 4 + len) break;
+        parts.push(this.buf.subarray(off + 4, off + 4 + len)); off += 4 + len;
+        if (len < 0xffffff) { done = true; break; }
+      }
+      if (!done) return;
+      this.buf = this.buf.subarray(off); this.seq = (seq + 1) & 255;
+      this.waits.shift().resolve(Buffer.concat(parts));
+    }
+  }
+  _read() { if (this.closed) return Promise.reject(this.err); return new Promise((resolve, reject) => { this.waits.push({ resolve, reject }); this._pump(); }); }
+  _write(payload) {
+    let off = 0;
+    do {
+      const n = Math.min(0xffffff, payload.length - off), h = Buffer.alloc(4);
+      h.writeUIntLE(n, 0, 3); h[3] = this.seq; this.seq = (this.seq + 1) & 255;
+      this.sock.write(Buffer.concat([h, payload.subarray(off, off + n)])); off += n;
+      if (n < 0xffffff) break;
+    } while (true);
+  }
+  static err(p) { const code = p.readUInt16LE(1); let m = p.subarray(3).toString('utf8'); if (m[0] === '#') m = m.slice(6); const e = new Error(m + ' (' + code + ')'); e.code = code; return e; }
+  static scramble(pw, salt) {
+    if (!pw) return Buffer.alloc(0);
+    const s1 = crypto.createHash('sha1').update(pw, 'utf8').digest(), s2 = crypto.createHash('sha1').update(s1).digest();
+    const s3 = crypto.createHash('sha1').update(Buffer.concat([salt, s2])).digest();
+    for (let i = 0; i < s3.length; i++) s3[i] ^= s1[i];
+    return s3;
+  }
+  async _handshake() {
+    const p = await this._read();
+    if (p[0] === 0xff) throw MyConn.err(p);
+    if (p[0] !== 10) throw new Error('bu MySQL serveri emas');
+    let i = 1; while (p[i]) i++; i++;
+    i += 4; const s1 = p.subarray(i, i + 8); i += 9;
+    i += 2 + 1 + 2 + 2; const alen = p[i]; i += 11;
+    const n2 = Math.max(13, alen - 8), s2 = p.subarray(i, i + n2 - 1); i += n2;
+    let j = i; while (j < p.length && p[j]) j++;
+    const plugin = p.subarray(i, j).toString();
+    const salt = Buffer.concat([s1, s2]).subarray(0, 20);
+    const CAPS = 1 | 4 | 8 | 0x200 | 0x2000 | 0x8000 | 0x20000 | 0x80000;
+    const head = Buffer.alloc(32); head.writeUInt32LE(CAPS, 0); head.writeUInt32LE(0x1000000, 4); head[8] = 45;
+    const auth = plugin === 'mysql_native_password' || !plugin ? MyConn.scramble(this.o.password || '', salt) : Buffer.alloc(0);
+    this._write(Buffer.concat([head, Buffer.from(this.o.user + '\0'), Buffer.from([auth.length]), auth, Buffer.from((this.o.database || '') + '\0'), Buffer.from('mysql_native_password\0')]));
+    let r = await this._read();
+    if (r[0] === 0xfe) {
+      let k = 1; while (k < r.length && r[k]) k++;
+      const pl = r.subarray(1, k).toString(), data = r.subarray(k + 1);
+      if (pl !== 'mysql_native_password') throw new Error('bazaning parol usuli (' + pl + ') qo\'llanmaydi; foydalanuvchini mysql_native_password bilan yarating');
+      this._write(MyConn.scramble(this.o.password || '', data.subarray(0, 20)));
+      r = await this._read();
+    }
+    if (r[0] === 0xff) throw MyConn.err(r);
+    if (r[0] !== 0) throw new Error('kutilmagan javob');
+  }
+  static lenc(p, o) {
+    const b = p[o.i++];
+    if (b < 0xfb) return b;
+    if (b === 0xfb) return null;
+    if (b === 0xfc) { const v = p.readUInt16LE(o.i); o.i += 2; return v; }
+    if (b === 0xfd) { const v = p.readUIntLE(o.i, 3); o.i += 3; return v; }
+    const v = Number(p.readBigUInt64LE(o.i)); o.i += 8; return v;
+  }
+  static lstr(p, o) { const n = MyConn.lenc(p, o); if (n === null) return null; const s = p.subarray(o.i, o.i + n).toString('utf8'); o.i += n; return s; }
+  query(sql) {
+    const run = async () => {
+      if (this.closed) throw this.err;
+      this.seq = 0; this._write(Buffer.concat([Buffer.from([3]), Buffer.from(sql, 'utf8')]));
+      const p = await this._read();
+      if (p[0] === 0xff) throw MyConn.err(p);
+      if (p[0] === 0) { const o = { i: 1 }; return { affected: MyConn.lenc(p, o), rows: [] }; }
+      const n = MyConn.lenc(p, { i: 0 }), cols = [];
+      for (let c = 0; c < n; c++) { const d = await this._read(), o = { i: 0 }; for (let k = 0; k < 4; k++) MyConn.lstr(d, o); cols.push(MyConn.lstr(d, o)); }
+      await this._read(); /* EOF */
+      const rows = [];
+      for (;;) {
+        const r = await this._read();
+        if (r[0] === 0xff) throw MyConn.err(r);
+        if (r[0] === 0xfe && r.length < 9) break;
+        const o = { i: 0 }, row = {};
+        for (const c of cols) row[c] = MyConn.lstr(r, o);
+        rows.push(row);
+      }
+      return { rows };
+    };
+    /* so'rovlar navbat bilan ketadi; javob kelmasa ulanish uziladi va keyinroq qayta ulanadi */
+    const timed = () => { const t = setTimeout(() => { try { this.sock.destroy(new Error('baza javob bermayapti')); } catch (e) {} }, MY_TIMEOUT); return run().finally(() => clearTimeout(t)); };
+    const pr = (this.q || Promise.resolve()).then(timed, timed);
+    this.q = pr.catch(() => {});
+    return pr;
+  }
+  close() { try { this.seq = 0; this._write(Buffer.from([1])); } catch (e) {} try { this.sock.end(); } catch (e) {} }
+}
+/* qiymatni xavfsiz yozish: matn hex ko'rinishida yuboriladi, shuning uchun hech qanday belgi so'rovni buzolmaydi */
+const myStr = s => "CONVERT(X'" + Buffer.from(String(s), 'utf8').toString('hex') + "' USING utf8mb4)";
+const myNum = n => String(Math.floor(Number(n) || 0));
+function myCfg() {
+  const f = readJson(MY_FILE, null);
+  if (!f || !f.host || !f.user || !f.database) return null;
+  return { host: String(f.host), port: Number(f.port) || 3306, user: String(f.user), password: String(f.password || ''), database: String(f.database) };
+}
+const my = { cfg: null, conn: null, state: 'yoq', error: '', cache: new Map(), metaJson: '', busy: false, again: false, lastOk: 0, timer: null };
+const docTur = id => id === 'settings' ? 'sozlama' : id.startsWith('k-') ? 'kirim' : 'smena';
+function docTime(d) { const t = Number(d && (d.updatedAt || d.createdAt)) || 0; if (!t) return 'NULL'; const x = new Date(t); return isNaN(x) ? 'NULL' : "'" + x.toISOString().slice(0, 19).replace('T', ' ') + "'"; }
+function dbMeta() { const m = {}; for (const k of Object.keys(db)) if (k !== 'docs') m[k] = db[k]; return JSON.stringify(m); }
+async function myTables(c) {
+  await c.query('CREATE TABLE IF NOT EXISTS zapravka_docs (id VARCHAR(191) NOT NULL PRIMARY KEY, tur VARCHAR(16) NOT NULL, seq BIGINT NOT NULL, yangilangan DATETIME NULL, data LONGTEXT NOT NULL, KEY tur (tur), KEY yangilangan (yangilangan)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+  await c.query('CREATE TABLE IF NOT EXISTS zapravka_meta (k VARCHAR(64) NOT NULL PRIMARY KEY, v LONGTEXT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+}
+async function myOpen() {
+  const c = await new MyConn(my.cfg).connect();
+  await c.query('SET NAMES utf8mb4');
+  await myTables(c);
+  c.sock.on('close', () => { if (my.conn === c) { my.conn = null; my.state = 'uzildi'; myLater(15000); } });
+  return c;
+}
+/* bazadagi holatni o'qish: seq va hamma yozuvlar */
+async function myLoad(c) {
+  const m = await c.query("SELECT k, v FROM zapravka_meta WHERE k IN ('meta')");
+  const meta = m.rows[0] ? JSON.parse(m.rows[0].v) : null;
+  if (!meta) return null;
+  const r = await c.query('SELECT id, seq, data FROM zapravka_docs');
+  const docs = {};
+  for (const x of r.rows) docs[x.id] = { seq: Number(x.seq), data: JSON.parse(x.data) };
+  return { ...meta, docs };
+}
+async function myFlush() {
+  if (!my.conn) return;
+  if (my.busy) { my.again = true; return; }
+  my.busy = true;
+  try {
+    do {
+      my.again = false;
+      const c = my.conn, ups = [], dels = [], next = new Map();
+      for (const [id, d] of Object.entries(db.docs)) {
+        const js = JSON.stringify(d.data), key = d.seq + ':' + js;
+        next.set(id, key);
+        if (my.cache.get(id) !== key) ups.push('(' + myStr(id) + ',' + myStr(docTur(id)) + ',' + myNum(d.seq) + ',' + docTime(d.data) + ',' + myStr(js) + ')');
+      }
+      for (const id of my.cache.keys()) if (!next.has(id)) dels.push(myStr(id));
+      const meta = dbMeta();
+      if (!ups.length && !dels.length && meta === my.metaJson) break;
+      await c.query('START TRANSACTION');
+      try {
+        let part = [], size = 0;
+        const put = async () => { if (!part.length) return; await c.query('INSERT INTO zapravka_docs (id, tur, seq, yangilangan, data) VALUES ' + part.join(',') + ' ON DUPLICATE KEY UPDATE tur=VALUES(tur), seq=VALUES(seq), yangilangan=VALUES(yangilangan), data=VALUES(data)'); part = []; size = 0; };
+        for (const u of ups) { if (size + u.length > 4e6) await put(); part.push(u); size += u.length; }
+        await put();
+        for (let i = 0; i < dels.length; i += 500) await c.query('DELETE FROM zapravka_docs WHERE id IN (' + dels.slice(i, i + 500).join(',') + ')');
+        if (meta !== my.metaJson) await c.query("INSERT INTO zapravka_meta (k, v) VALUES ('meta'," + myStr(meta) + "),('seq'," + myStr(String(db.seq)) + ") ON DUPLICATE KEY UPDATE v=VALUES(v)");
+        await c.query('COMMIT');
+      } catch (e) { try { await c.query('ROLLBACK'); } catch (x) {} throw e; }
+      my.cache = next; my.metaJson = meta; my.lastOk = Date.now(); my.state = 'ulangan'; my.error = '';
+    } while (my.again);
+  } catch (e) {
+    my.error = e.message; my.state = 'xato';
+    console.error('MySQL: yozib bo\'lmadi: ' + e.message + '. Ma\'lumot db.json da saqlanib turibdi, keyinroq qayta urinaman.');
+    if (my.conn) { try { my.conn.sock.destroy(); } catch (x) {} my.conn = null; }
+    myLater(15000);
+  } finally { my.busy = false; }
+}
+function myLater(ms) { if (my.timer || !my.cfg) return; my.timer = setTimeout(() => { my.timer = null; myStart(false).catch(() => {}); }, ms); }
+/* boot=true: server ishga tushayotganda. Bazada ma'lumot ko'proq bo'lsa (masalan, db.json yo'qolgan), bazadan tiklanadi */
+async function myStart(boot) {
+  my.cfg = myCfg();
+  if (!my.cfg) { my.state = 'yoq'; return; }
+  try {
+    const c = await myOpen();
+    if (boot) {
+      const there = await myLoad(c);
+      if (there && Number(there.seq) > Number(db.seq || 0)) {
+        for (const k of ['deleted', 'sent', 'owner', 'delAt', 'servers', 'invites']) there[k] = there[k] || {};
+        try { fs.mkdirSync(BK_DIR, { recursive: true }); if (fs.existsSync(DB_FILE)) fs.copyFileSync(DB_FILE, path.join(BK_DIR, 'db-mysqldan-oldin-' + Date.now() + '.json')); } catch (e) {}
+        db = there; writeJson(DB_FILE, db);
+        console.log('MySQL: ma\'lumotlar bazadan tiklandi (' + Object.keys(db.docs).length + ' ta yozuv).');
+      } else if (there) {
+        /* bazadagilar keshga: faqat farq qilganlarini yozamiz */
+        for (const [id, d] of Object.entries(there.docs)) my.cache.set(id, d.seq + ':' + JSON.stringify(d.data));
+      } else console.log('MySQL: baza bo\'sh, hozirgi ma\'lumotlar ko\'chirilmoqda (' + Object.keys(db.docs).length + ' ta yozuv).');
+    } else {
+      /* qayta ulanganda: bazadagi holatni bilib olamiz, keyin farqlarni yuboramiz */
+      my.cache = new Map();
+      const r = await c.query('SELECT id, seq, data FROM zapravka_docs');
+      for (const x of r.rows) my.cache.set(x.id, x.seq + ':' + x.data);
+      const m = await c.query("SELECT v FROM zapravka_meta WHERE k='meta'");
+      my.metaJson = m.rows[0] ? m.rows[0].v : '';
+    }
+    my.conn = c; my.state = 'ulangan'; my.error = '';
+    await myFlush();
+    if (my.state === 'ulangan') console.log('MySQL: ulandi (' + my.cfg.host + ':' + my.cfg.port + '/' + my.cfg.database + ').');
+  } catch (e) {
+    my.state = 'xato'; my.error = e.message;
+    console.error('MySQL: ulanib bo\'lmadi: ' + e.message + '. Server db.json bilan ishlayveradi, 30 soniyadan keyin qayta urinaman.');
+    myLater(30000);
+  }
+}
+let myFlushT = null;
+function myQueue() { if (!my.cfg || myFlushT) return; myFlushT = setTimeout(() => { myFlushT = null; myFlush(); }, 300); }
+
 
 /* ---------- PIN (dasturdagi bilan bir xil usul) ---------- */
 const sha = s => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
@@ -1061,7 +1285,7 @@ async function api(req, res, url) {
     return send(res, 200, { hasUsers: list.length > 0, needCode: PUBLIC && !list.length, station: settings().station || '', version: VERSION, app: !!appHtml(), joining: joinWait(), server: { id: peer.id, name: peer.name }, servers: clientServers() });
   }
   /* group: bitta tizimdagi serverlarning umumiy belgisi (kalitning o'zi emas). Kassa ilovasi o'z tizimining serverini shu bilan taniydi */
-  if (m === 'GET' && p === 'health') return send(res, 200, { ok: !joinWait(), version: VERSION, app: !!appHtml(), docs: Object.keys(db.docs).length, id: peer.id, server: peer.name, blocked: !!peer.blocked, ready: !joinWait(), group: peer.cluster ? sha('group:' + peer.cluster).slice(0, 16) : '' });
+  if (m === 'GET' && p === 'health') return send(res, 200, { ok: !joinWait(), version: VERSION, app: !!appHtml(), docs: Object.keys(db.docs).length, mysql: my.state, id: peer.id, server: peer.name, blocked: !!peer.blocked, ready: !joinWait(), group: peer.cluster ? sha('group:' + peer.cluster).slice(0, 16) : '' });
   if (p.startsWith('peer/')) return peerApi(req, res, p, m);
   if (joinWait() && p !== 'setup' && p !== 'import') return send(res, 503, { error: joinWait() });
   if ((p === 'setup' || p === 'import') && joinWait()) return send(res, 409, { error: joinWait() });
@@ -1308,7 +1532,17 @@ server.on('error', e => {
   else console.error(e.message);
   process.exit(1);
 });
-server.listen(PORT, HOST, () => {
+if (process.argv.includes('--mysql-test')) {
+  my.cfg = myCfg();
+  if (!my.cfg) { console.error('XATO: ' + MY_FILE + ' topilmadi'); process.exit(1); }
+  new MyConn(my.cfg).connect().then(async c => {
+    await myTables(c);
+    const r = await c.query('SELECT VERSION() AS v');
+    const n = await c.query('SELECT COUNT(*) AS n FROM zapravka_docs');
+    console.log('MySQL ulanishi to\'g\'ri: ' + r.rows[0].v + ', bazada ' + n.rows[0].n + ' ta yozuv.');
+    c.close(); process.exit(0);
+  }, e => { console.error('XATO: MySQL ga ulanib bo\'lmadi: ' + e.message); process.exit(1); });
+} else myStart(true).finally(() => server.listen(PORT, HOST, () => {
   const ips = lanIps();
   console.log('');
   console.log('  Zapravka kassasi serveri ishlayapti (v' + VERSION + ')');
@@ -1343,4 +1577,4 @@ server.listen(PORT, HOST, () => {
   console.log('');
   setTimeout(tgFlush, 3000);
   tgBot.timer = setTimeout(tgPoll, 2000);
-});
+}));
