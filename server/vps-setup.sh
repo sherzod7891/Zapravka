@@ -10,12 +10,16 @@
 #   ~/zapravka/holat.sh       server ishlayaptimi, sozlash kodi
 #   ~/zapravka/qayta.sh       qayta yoqish
 #   ~/zapravka/toxtat.sh      to'xtatish
-#   bash vps.sh ...           yangilash (ma'lumotlar qoladi)
+#   ~/zapravka/kuzatuv.sh     Telegram bot (Serverless) kuzatuvi uchun token
+#   bash vps.sh               yangilash (port, manzil va ma'lumotlar qoladi)
 set -eu
 
-PORT="${1:-10597}"
+PORT="${1:-}"
 URL="${2:-}"
 BASE="${ZS_DIR:-$HOME/zapravka}"
+# yangilashda port va manzil berilmasa, avvalgi sozlama olinadi: bash vps.sh
+if [ -z "$PORT" ] && [ -f "$BASE/sozlama.sh" ]; then PORT="$(. "$BASE/sozlama.sh" 2>/dev/null; printf %s "${ZS_PORT:-}")"; fi
+PORT="${PORT:-10597}"
 RAW="${ZS_RAW:-https://raw.githubusercontent.com/sherzod7891/Zapravka/main}"
 DATA="$BASE/data"
 LOGF="$BASE/server.log"
@@ -82,6 +86,9 @@ export ZAPRAVKA_DATA="$DATA" ZAPRAVKA_APP="$BASE/index.html" ZAPRAVKA_PUBLIC=1 T
 [ -n "\$ZS_URL" ] && export ZAPRAVKA_URL="\$ZS_URL"
 # Telegram bot tokeni (bot.sh yozadi, faqat shu foydalanuvchi o'qiy oladi)
 [ -f "$BASE/bot-token" ] && export ZAPRAVKA_BOT_TOKEN="\$(cat "$BASE/bot-token")"
+# Telegram Serverless kuzatuvi uchun token (kuzatuv.sh yozadi)
+[ -f "$BASE/kuzatuv-token" ] && export ZAPRAVKA_KUZATUV_TOKEN="\$(cat "$BASE/kuzatuv-token")"
+export ZAPRAVKA_SUPERVISED=1
 while [ ! -f "$BASE/toxtatilgan" ]; do
   "$NODE" "$BASE/zapravka-server.js" "\$ZS_PORT" >>"$LOGF" 2>&1 || true
   [ -f "$BASE/toxtatilgan" ] && break
@@ -134,6 +141,29 @@ else echo "XATO: Telegram bu tokenni qabul qilmadi. BotFather'dan tokenni qayta 
 umask 077; printf %s "\$T" > "$BASE/bot-token"; chmod 600 "$BASE/bot-token"
 echo "Token saqlandi. Server qayta yoqilmoqda..."
 bash "$BASE/qayta.sh"
+EOF
+
+cat > "$BASE/kuzatuv.sh" <<EOF
+#!/usr/bin/env bash
+# Telegram botning Serverless qismi serverni kuzatishi uchun maxfiy token.
+#   bash ~/zapravka/kuzatuv.sh          tokenni ko'rsatadi (yo'q bo'lsa yaratadi)
+#   bash ~/zapravka/kuzatuv.sh yangi    yangi token (eskisi ishlamay qoladi)
+#   bash ~/zapravka/kuzatuv.sh ochir    kuzatuvni o'chirish
+F="$BASE/kuzatuv-token"
+if [ "\$1" = "ochir" ]; then rm -f "\$F"; echo "Kuzatuv tokeni o'chirildi"; bash "$BASE/qayta.sh"; exit 0; fi
+YANGI=0
+if [ "\$1" = "yangi" ] || [ ! -s "\$F" ]; then
+  umask 077
+  "$NODE" -e 'process.stdout.write(require("crypto").randomBytes(32).toString("base64url"))' > "\$F.tmp" && mv -f "\$F.tmp" "\$F"
+  chmod 600 "\$F"; YANGI=1
+fi
+echo
+echo "Botga shu buyruqni yuboring (bot xabarni o'zi o'chirib qo'yadi):"
+echo
+echo "/ulash \$(cat "\$F")"
+echo
+echo "Bu tokenni boshqa hech kimga bermang."
+if [ \$YANGI = 1 ]; then echo "Server qayta yoqilmoqda..."; bash "$BASE/qayta.sh" >/dev/null; sleep 3; bash "$BASE/holat.sh"; fi
 EOF
 
 cat > "$BASE/admin-parol.sh" <<EOF
@@ -190,6 +220,7 @@ echo "Mashina yoqilganiga: \$(uptime -p 2>/dev/null || uptime)"
 grep "to'xtadi" "$LOGF" 2>/dev/null | tail -n 3
 if [ -f "$DATA/mysql.json" ]; then M=\$(curl -fsS --max-time 5 "http://127.0.0.1:\$ZS_PORT/api/health" 2>/dev/null | grep -o '"mysql":"[a-z]*"' | cut -d'"' -f4); case "\$M" in ulangan) echo "MySQL: ulangan";; "") echo "MySQL: sozlangan";; *) echo "MySQL: \$M (oxirgi yozuvlar: grep MySQL $LOGF | tail -n 3)";; esac; else echo "MySQL: ulanmagan (bash $BASE/mysql.sh bilan ulanadi)"; fi
 [ -f "$BASE/bot-token" ] && echo "Telegram bot: token sozlangan" || echo "Telegram bot: token yo'q (bash $BASE/bot.sh bilan kiritiladi)"
+[ -f "$BASE/kuzatuv-token" ] && echo "Bot kuzatuvi: yoqilgan" || echo "Bot kuzatuvi: o'chiq (bash $BASE/kuzatuv.sh bilan yoqiladi)"
 [ -f "$DATA/sozlash-kodi.txt" ] && echo "SOZLASH KODI: \$(cat "$DATA/sozlash-kodi.txt")"
 true
 EOF

@@ -31,7 +31,7 @@ const os = require('os');
 const crypto = require('crypto');
 const net = require('net');
 
-const VERSION = '2.8.1';
+const VERSION = '2.9';
 /* buyruq qatori: node zapravka-server.js [port] [--join MANZIL --token TOKEN --code KOD] [--name "NOM"] [--url OMMAVIY_MANZIL] [--leave] */
 const ARGS = (() => {
   const a = process.argv.slice(2), o = {};
@@ -711,9 +711,15 @@ async function tgPoll() {
     if (tok !== tgc.token) return;
     if (!j || !j.ok) {
       const d = String(j && j.description || '');
+      /* Botda Telegram Serverless (yoki boshqa webhook) yoqilgan: xabarlarni o'sha qabul qiladi.
+         Hisobot yuborish va kassani Telegram ichida ochish bu serverda ishlayveradi. */
+      if (/webhook/i.test(d)) {
+        tgBot.state = 'webhook';
+        tgBot.error = 'Bot xabarlarini Telegram Serverless qabul qilmoqda. Hisobotlar keladi va kassa Telegram ichida ochilaveradi.';
+        wait = 300000; return;
+      }
       tgBot.state = 'error';
-      tgBot.error = /webhook/i.test(d) ? 'Botda webhook yoqilgan, shuning uchun bot xabarlarni bu serverga bermayapti. Webhookni o\'chirish kerak.'
-        : /terminated by other/i.test(d) ? 'Shu bot boshqa joyda ham ishlayapti (boshqa server yoki dastur). Bot faqat bitta joyda ishlashi kerak.'
+      tgBot.error = /terminated by other/i.test(d) ? 'Shu bot boshqa joyda ham ishlayapti (boshqa server yoki dastur). Bot faqat bitta joyda ishlashi kerak.'
         : j && j.error_code === 401 ? 'Telegram bot tokenini qabul qilmadi.' : 'Telegram xatosi: ' + d.slice(0, 120);
       wait = 30000; return;
     }
@@ -1291,6 +1297,57 @@ function changes(since, u, key) {
   return { seq: db.seq, full, docs, deleted };
 }
 
+/* ---------- kuzatuv: Telegram bot (Serverless) serverning holatini so'raydi ----------
+   Token VPS'da bash ~/zapravka/kuzatuv.sh bilan yaratiladi va ZAPRAVKA_KUZATUV_TOKEN orqali keladi.
+   Token bo'lmasa bu API yopiq. So'rov: Authorization: Bearer TOKEN */
+const KZ_TOKEN = /^[A-Za-z0-9_-]{32,128}$/.test(process.env.ZAPRAVKA_KUZATUV_TOKEN || '') ? process.env.ZAPRAVKA_KUZATUV_TOKEN : '';
+const kz = { fails: 0, until: 0 };
+function kuzatuvOk(req) {
+  if (!KZ_TOKEN) return false;
+  const m = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization || ''));
+  if (!m) return false;
+  return sameHex(sha('kz:' + m[1]), sha('kz:' + KZ_TOKEN));
+}
+function diskInfo() {
+  try {
+    if (typeof fs.statfsSync !== 'function') return null;
+    const st = fs.statfsSync(DIR);
+    return { total: st.blocks * st.bsize, free: st.bavail * st.bsize };
+  } catch (e) { return null; }
+}
+async function kuzatuvApi(req, res, p, m) {
+  if (!KZ_TOKEN) return send(res, 404, { error: 'Topilmadi' });
+  if (Date.now() < kz.until) return send(res, 429, { error: 'Juda ko\'p noto\'g\'ri urinish, keyinroq' });
+  if (!kuzatuvOk(req)) {
+    if (++kz.fails >= 20) { kz.fails = 0; kz.until = Date.now() + 10 * 60e3; }
+    return send(res, 401, { error: 'Token noto\'g\'ri' });
+  }
+  kz.fails = 0;
+  if (m === 'GET' && p === 'kuzatuv') {
+    const mem = process.memoryUsage();
+    return send(res, 200, {
+      ok: !joinWait(), version: VERSION, server: peer.name, time: Date.now(),
+      uptime: Math.round(process.uptime()), osUptime: Math.round(os.uptime()),
+      load: os.loadavg().map(x => Math.round(x * 100) / 100), cpus: os.cpus().length,
+      mem: { total: os.totalmem(), free: os.freemem(), app: mem.rss },
+      disk: diskInfo(), mysql: my.state || '', bot: tgBot.state || '',
+      tgQueue: Array.isArray(tgc.queue) ? tgc.queue.length : 0,
+      restart: process.env.ZAPRAVKA_SUPERVISED === '1'
+    });
+  }
+  if (m === 'POST' && p === 'kuzatuv/qayta') {
+    /* faqat ishla.sh ichida ishlaganda: u jarayon tugasa 5 soniyada qayta yoqadi */
+    if (process.env.ZAPRAVKA_SUPERVISED !== '1') return send(res, 409, { error: 'Bu serverni o\'zi qayta yoqib bo\'lmaydi (ishla.sh orqali ishlamayapti)' });
+    send(res, 200, { ok: true });
+    console.log(new Date().toISOString() + ' kuzatuv: Telegram bot buyrug\'i bilan qayta yoqilmoqda');
+    /* MySQL'ga yozish tugashini 10 soniyagacha kutadi */
+    const t0 = Date.now(), stop = () => (!my.busy && !myFlushT) || Date.now() - t0 > 10000 ? process.exit(0) : setTimeout(stop, 300);
+    setTimeout(stop, 800);
+    return;
+  }
+  return send(res, 405, { error: 'Ruxsat etilmagan' });
+}
+
 async function api(req, res, url) {
   const p = url.pathname.slice(5);
   const m = req.method;
@@ -1300,6 +1357,7 @@ async function api(req, res, url) {
   }
   /* group: bitta tizimdagi serverlarning umumiy belgisi (kalitning o'zi emas). Kassa ilovasi o'z tizimining serverini shu bilan taniydi */
   if (m === 'GET' && p === 'health') return send(res, 200, { ok: !joinWait(), version: VERSION, app: !!appHtml(), docs: Object.keys(db.docs).length, mysql: my.state, id: peer.id, server: peer.name, blocked: !!peer.blocked, ready: !joinWait(), group: peer.cluster ? sha('group:' + peer.cluster).slice(0, 16) : '' });
+  if (p === 'kuzatuv' || p === 'kuzatuv/qayta') return kuzatuvApi(req, res, p, m);
   if (p.startsWith('peer/')) return peerApi(req, res, p, m);
   if (joinWait() && p !== 'setup' && p !== 'import') return send(res, 503, { error: joinWait() });
   if ((p === 'setup' || p === 'import') && joinWait()) return send(res, 409, { error: joinWait() });

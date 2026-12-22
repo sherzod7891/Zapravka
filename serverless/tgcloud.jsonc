@@ -1,0 +1,8 @@
+// Telegram Serverless sozlamasi (npx tgcloud push bilan ishlatilsa).
+// Telefonda BotFather orqali qo'yilsa, jadvalni Tasks bo'limida yoki /kuzat buyrug'i bilan yoqing.
+{
+  "schedules": {
+    // kassa serverini har 5 daqiqada tekshirish (vaqt UTC, bu yerda farqi yo'q)
+    "vps-kuzatuv": { "task": "tekshir", "cron": "*/5 * * * *" }
+  }
+}
