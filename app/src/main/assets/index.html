@@ -563,6 +563,7 @@ function bindAuth() {
   };
 }
 /* oyna: check(m) xato matnini (oyna ochiq qoladi) yoki natijani qaytaradi */
+/* check: matn qaytarsa, bu xato xabari (oyna ochiq qoladi); boshqa qiymat qaytarsa, oyna yopilib shu qiymat beriladi */
 function formModal(title, bodyHtml, yes, check) {
   return new Promise(res => {
     const m = $('#modal');
@@ -584,8 +585,8 @@ function passModal(title) {
     const p = m.querySelector('#mPass').value;
     if (!passOk(p)) return PASS_ERR;
     if (p !== m.querySelector('#mPass2').value) return 'Parollar bir xil emas';
-    return p;
-  });
+    return { pass: p };
+  }).then(r => r && r.pass);
 }
 /* o'z hisobini o'zgartirish: login va parol. need = true bo'lsa, loginsiz eski xodimdan login so'raladi */
 async function accountModal(need) {
@@ -1913,8 +1914,8 @@ function bindUsers() {
         const v = normLogin(m.querySelector('#mLogin').value);
         if (!loginOk(v)) return LOGIN_ERR;
         if (loginTaken(users(), v, u.id)) return 'Bu login band, boshqasini tanlang';
-        return v;
-      });
+        return { login: v };
+      }).then(r => r && r.login);
       if (!l) return; u.login = l; touch('settings'); render(); toast(u.name + ': login ' + l);
     }
     else if (d.blk) { const u = find(d.blk); if (u.id === meId || lastAdmin(u)) { toast('O\'zingizni yoki oxirgi adminni bloklab bo\'lmaydi'); return; } u.status = u.status === 'blocked' ? 'active' : 'blocked'; touch('settings'); render(); }
